@@ -492,6 +492,68 @@ def main():
             "(forbidden)"
         )
 
+    # Per-store state scopes: the broad read and write scopes split
+    # per store. The revocation machine holds only the revocation
+    # store's scopes, so it revokes and reads back as before, but
+    # the replay store will not even build for it. The replay
+    # machine holds only the replay store's scopes, so it records
+    # a presentation, but the revocation list will not build for
+    # it. Neither machine's token can touch the other store.
+    store_clients = {
+        "revocation-machine": {
+            "token": "revocation-token",
+            "scopes": ["revocations:read", "revocations:write"],
+        },
+        "replay-machine": {
+            "token": "replay-token",
+            "scopes": ["replay:read", "replay:write"],
+        },
+    }
+    store_backend = InProcessTransport(auth_clients=store_clients)
+    scoped_revocations = RemoteRevocationList(
+        transport=store_backend, auth_token="revocation-token"
+    )
+    scoped_revocations.revoke_credential(
+        remote, reason="reported stolen"
+    )
+    ok, reason = verify_credential(
+        public_key, remote, revoked_ids=scoped_revocations
+    )
+    print(
+        "21. Per-store state (revocations token): revocation read "
+        "back: %s" % verdict(ok, reason)
+    )
+    try:
+        RemoteReplayStore(
+            transport=store_backend, auth_token="revocation-token"
+        )
+        print("21. Per-store state (revocations token reads replay): ACCEPTED (ok)")
+    except RemoteStateError:
+        print(
+            "21. Per-store state (revocations token reads replay): "
+            "REJECTED (forbidden)"
+        )
+    scoped_replay = RemoteReplayStore(
+        transport=store_backend, auth_token="replay-token"
+    )
+    is_new = scoped_replay.check_and_record(
+        "cred-store-demo", "store-order-1"
+    )
+    print(
+        "21. Per-store state (replay token): presentation recorded: "
+        "%s" % ("ACCEPTED (new)" if is_new else "REJECTED (replay)")
+    )
+    try:
+        RemoteRevocationList(
+            transport=store_backend, auth_token="replay-token"
+        )
+        print("21. Per-store state (replay token reads revocations): ACCEPTED (ok)")
+    except RemoteStateError:
+        print(
+            "21. Per-store state (replay token reads revocations): "
+            "REJECTED (forbidden)"
+        )
+
 
 if __name__ == "__main__":
     main()

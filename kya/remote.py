@@ -98,11 +98,32 @@ raises ``RemoteStateError``, the same fail-closed shape as a 401.
 ``auth_clients``; the demo service accepts it as ``state_clients``
 on ``create_app()``. The two forms cannot be combined.
 
+Per-store scopes narrow a client to one store. Alongside the
+broad ``read`` and ``write``, a client may hold
+``revocations:read``, ``revocations:write``, ``replay:read``, or
+``replay:write``. A store-scoped scope satisfies only requests
+against its own store: a client holding ``revocations:write``
+can revoke, but it cannot read or burn replay state, and a
+``replay:read`` client cannot even read the revocation list.
+Scopes stay exact, as before: ``write`` never implied ``read``,
+and the per-store forms keep that rule, so a client that must
+both read and write one store holds both of its scopes. The broad scopes keep their old meaning (both
+stores), so configurations written before per-store scopes keep
+working unchanged. This is the least-privilege shape a real
+deployment wants: a machine that only checks revocations never
+holds a token that can record presentations, and a machine that
+only records presentations never holds one that can revoke.
+
 Two honest limits remain. First, a token still does not encrypt
 anything, so tokens belong on a TLS-protected or trusted network.
-Second, this covers only the state contract: the demo service's
-other endpoints, including ``/revoke``, stay unauthenticated,
-because they are a local demo surface, not a deployment API.
+Second, scopes stop at the store boundary, not the credential:
+a client with ``revocations:write`` can revoke any credential
+id, not just its own machines' credentials. Per-credential
+scoping would need the backend to know which client owns which
+credential, which this contract does not model. This also covers
+only the state contract: the demo service's other endpoints,
+including ``/revoke``, stay unauthenticated, because they are a
+local demo surface, not a deployment API.
 """
 
 import inspect
@@ -135,7 +156,14 @@ def _validate_auth_token(auth_token):
     return auth_token
 
 
-STATE_SCOPES = frozenset({"read", "write"})
+STATE_SCOPES = frozenset({
+    "read",
+    "write",
+    "revocations:read",
+    "revocations:write",
+    "replay:read",
+    "replay:write",
+})
 
 
 def _validate_state_clients(clients, *, argument="state_clients"):
@@ -144,6 +172,11 @@ def _validate_state_clients(clients, *, argument="state_clients"):
     The map names each client and gives it a token and scopes::
 
         {"machine-a": {"token": "...", "scopes": ["read", "write"]}}
+
+    Scopes are drawn from STATE_SCOPES: the broad ``read`` and
+    ``write`` cover both stores, and ``revocations:read``,
+    ``revocations:write``, ``replay:read``, and ``replay:write``
+    cover one store each.
 
     Client names and tokens must be non-empty strings, tokens must
     be unique across clients (one token must name one client), and
@@ -176,7 +209,7 @@ def _validate_state_clients(clients, *, argument="state_clients"):
         except TypeError as exc:
             raise ValueError(argument + " scopes for %r must be a collection" % client_id) from exc
         if not scope_set or not scope_set <= STATE_SCOPES:
-            raise ValueError(argument + " scopes for %r must be a non-empty subset of read/write" % client_id)
+            raise ValueError(argument + " scopes for %r must be a non-empty subset of STATE_SCOPES (read, write, revocations:read, revocations:write, replay:read, replay:write)" % client_id)
         normalized[client_id] = {"token": token, "scopes": scope_set}
     return normalized
 
@@ -192,6 +225,32 @@ def _scope_for_state_request(method, path):
     if method == "POST" and path == "/state/replay/lookup":
         return "read"
     return "write"
+
+
+def _store_for_state_path(path):
+    """The store a state path belongs to: revocations or replay."""
+    if isinstance(path, str) and path.startswith("/state/revocations"):
+        return "revocations"
+    if isinstance(path, str) and path.startswith("/state/replay"):
+        return "replay"
+    return None
+
+
+def _required_state_scopes(method, path):
+    """The client scopes that satisfy one state request.
+
+    A request is satisfied by the broad scope for its action
+    (``read`` or ``write``, covering both stores) or by the
+    per-store scope for its own store and action (for example
+    ``revocations:write`` for a revocation POST). Any other
+    scope, including the same action on the other store, does
+    not satisfy it.
+    """
+    action = _scope_for_state_request(method, path)
+    store = _store_for_state_path(path)
+    if store is None:
+        return frozenset({action})
+    return frozenset({action, "%s:%s" % (store, action)})
 
 
 def _check_state_auth(authorization, *, token=None, clients=None, method=None, path=None):
@@ -211,8 +270,11 @@ def _check_state_auth(authorization, *, token=None, clients=None, method=None, p
         return 401, None
     for client_id, spec in clients.items():
         if secrets.compare_digest(presented, "Bearer " + spec["token"]):
-            scope = _scope_for_state_request(method, path) if method else "read"
-            if scope not in spec["scopes"]:
+            if method:
+                required = _required_state_scopes(method, path)
+            else:
+                required = frozenset({"read"})
+            if not required & spec["scopes"]:
                 return 403, client_id
             return None, client_id
     return 401, None

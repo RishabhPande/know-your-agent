@@ -40,6 +40,10 @@ EXPECTED_LINES = [
     "19. Authenticated state (no token): REJECTED (unauthenticated)",
     "20. Per-client state (reader token): revocation by writer read back: REJECTED (revoked)",
     "20. Per-client state (reader revokes): REJECTED (forbidden)",
+    "21. Per-store state (revocations token): revocation read back: REJECTED (revoked)",
+    "21. Per-store state (revocations token reads replay): REJECTED (forbidden)",
+    "21. Per-store state (replay token): presentation recorded: ACCEPTED (new)",
+    "21. Per-store state (replay token reads revocations): REJECTED (forbidden)",
 ]
 
 

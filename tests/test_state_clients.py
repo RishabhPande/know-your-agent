@@ -41,8 +41,10 @@ def _client(**kwargs):
 # -- service side -------------------------------------------------------------
 
 
-def test_state_scopes_are_read_and_write():
-    assert STATE_SCOPES == frozenset({"read", "write"})
+def test_state_scopes_include_broad_read_and_write():
+    # Per-store scopes joined the set on 2026-11-29; the broad
+    # scopes remain and keep their both-stores meaning.
+    assert {"read", "write"} <= STATE_SCOPES
 
 
 def test_writer_can_read_and_write_state():

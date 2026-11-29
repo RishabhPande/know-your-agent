@@ -33,8 +33,9 @@ identity: scoped, session-limited, and revocable.
 - Backlog complete as of 2026-11-09 (see below), replay
   protection shipped 2026-11-19, shared persistent state shipped
   2026-11-21, remote shared state shipped 2026-11-23, state
-  endpoint authentication shipped 2026-11-25, and per-client
-  state tokens shipped 2026-11-27 (see below). No candidate is
+  endpoint authentication shipped 2026-11-25, per-client
+  state tokens shipped 2026-11-27, and per-store state scopes
+  shipped 2026-11-29 (see below). No candidate is
   committed for the next loop yet.
 
 ## Shipped since v0.1
@@ -179,6 +180,23 @@ identity: scoped, session-limited, and revocable.
   over the whole state contract, not per-store or per-credential),
   and a token still encrypts nothing).
 
+- Per-store state scopes (DONE 2026-11-29: STATE_SCOPES gains
+  revocations:read, revocations:write, replay:read, and
+  replay:write alongside the broad read and write; a per-store
+  scope satisfies only requests against its own store, on both
+  the InProcessTransport backend and the demo service, whose
+  state guards are now per-store instead of collapsing every
+  endpoint to the broad scopes; the broad scopes keep their
+  both-stores meaning, so existing client maps work unchanged,
+  and scopes stay exact, so a per-store write does not imply a
+  read; a cross-store attempt is a 403 that changes no state and
+  surfaces as RemoteStateError on a remote store, which cannot
+  even build the other store's client; demo step 21; 18 new
+  tests in tests/test_state_store_scopes.py, 364 total green.
+  Honest limits: scopes stop at the store boundary, not the
+  credential, so a revocations:write client can revoke any
+  credential id, and a token still encrypts nothing).
+
 ## Design rules
 - No real money, no real credentials, no vendor lock-in. Pure Python, minimal deps
   (cryptography only for v0.1). Every check is offline and deterministic.
@@ -293,6 +311,13 @@ identity: scoped, session-limited, and revocable.
     unknown token and 403 for a known client outside its scopes,
     no state changed by a forbidden call, shared-token and open
     modes unchanged; demo step 20; 15 new tests, 346 total green).
+18. Per-store state scopes (DONE 2026-11-29: STATE_SCOPES gains
+    revocations:read, revocations:write, replay:read, and
+    replay:write; a per-store scope satisfies only its own store
+    on the backend and the service, broad read/write keep their
+    both-stores meaning, a cross-store attempt is a 403 that
+    changes no state; demo step 21; 18 new tests, 364 total
+    green).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)

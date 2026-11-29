@@ -58,6 +58,10 @@ Scope: up to $50 in electronics. Session: 1 hour.
 19. Authenticated state (no token): REJECTED (unauthenticated)
 20. Per-client state (reader token): revocation by writer read back: REJECTED (revoked)
 20. Per-client state (reader revokes): REJECTED (forbidden)
+21. Per-store state (revocations token): revocation read back: REJECTED (revoked)
+21. Per-store state (revocations token reads replay): REJECTED (forbidden)
+21. Per-store state (replay token): presentation recorded: ACCEPTED (new)
+21. Per-store state (replay token reads revocations): REJECTED (forbidden)
 ```
 
 Run the tests with:
@@ -594,11 +598,24 @@ a known client asking for more than its scopes allow is a 403,
 and both are a `RemoteStateError` on the client. One client's
 token can be rotated or revoked without touching the others.
 
-Two honest limits remain. A token encrypts nothing, so tokens
-belong on a TLS-protected or trusted network. And the tokens
-cover only the state contract: the service's other endpoints,
-like `/revoke`, stay unauthenticated, because they are a local
-demo surface, not a deployment API.
+Per-store scopes narrow a client to one store. Alongside the
+broad `read` and `write`, a client may hold `revocations:read`,
+`revocations:write`, `replay:read`, or `replay:write`, and each
+of those satisfies only its own store: a revocations-only machine
+can revoke and read revocations back but cannot read or burn
+replay state, and a replay-only machine cannot even read the
+revocation list. The broad scopes keep their both-stores meaning,
+so older configurations work unchanged, and scopes stay exact,
+so a per-store write does not imply a read on the same store.
+
+Three honest limits remain. A token encrypts nothing, so tokens
+belong on a TLS-protected or trusted network. Scopes stop at the
+store boundary, not the credential: a client with
+`revocations:write` can revoke any credential id, not just its
+own machines' credentials. And the tokens cover only the state
+contract: the service's other endpoints, like `/revoke`, stay
+unauthenticated, because they are a local demo surface, not a
+deployment API.
 
 ## FastAPI demo service
 
@@ -758,7 +775,11 @@ Per-client state tokens shipped 2026-11-27: `state_clients` on
 `create_app` (and `auth_clients` on `InProcessTransport`) give
 each named client its own token and read or write scopes, with a
 401 for an unknown token and a 403 for a known client outside
-its scopes; demo step 20. The next loop has no committed
+its scopes; demo step 20. Per-store state scopes shipped
+2026-11-29: clients may instead hold `revocations:read`,
+`revocations:write`, `replay:read`, or `replay:write`, each
+satisfying only its own store, while the broad scopes keep their
+both-stores meaning; demo step 21. The next loop has no committed
 candidate yet. Production authentication and merchant
 integration remain outside this demo's guarantees.
 
