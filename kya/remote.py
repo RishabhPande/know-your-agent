@@ -114,16 +114,31 @@ deployment wants: a machine that only checks revocations never
 holds a token that can record presentations, and a machine that
 only records presentations never holds one that can revoke.
 
+Per-credential scoping narrows a client further, to a named set
+of credential ids. A client spec may carry ``credential_ids``:
+the backend then models which client owns which credentials,
+and a restricted client may only act on its own. A request that
+names one credential outside the set is a 403 and changes no
+state. The whole-store list endpoints answer a restricted
+client with a filtered view holding only its own credentials'
+entries, so a remote store built on its token works and simply
+never sees the other clients' state. Prune is the one call a
+restricted client cannot make at all: it is a global operation
+with no per-credential form, so the backend answers 403 rather
+than letting one client drop another client's replay entries.
+A client spec without ``credential_ids`` is unrestricted, so
+configurations written before per-credential scoping keep
+working unchanged.
+
 Two honest limits remain. First, a token still does not encrypt
 anything, so tokens belong on a TLS-protected or trusted network.
-Second, scopes stop at the store boundary, not the credential:
-a client with ``revocations:write`` can revoke any credential
-id, not just its own machines' credentials. Per-credential
-scoping would need the backend to know which client owns which
-credential, which this contract does not model. This also covers
-only the state contract: the demo service's other endpoints,
-including ``/revoke``, stay unauthenticated, because they are a
-local demo surface, not a deployment API.
+Second, the credential set is a static configuration list, not a
+registry: issuing a new credential does not extend any client's
+set until the backend configuration is updated, and ownership is
+by exact credential id, with no prefix or wildcard matching.
+This also covers only the state contract: the demo service's
+other endpoints, including ``/revoke``, stay unauthenticated,
+because they are a local demo surface, not a deployment API.
 """
 
 import inspect
@@ -183,6 +198,12 @@ def _validate_state_clients(clients, *, argument="state_clients"):
     scopes must be a non-empty collection drawn from STATE_SCOPES.
     Anything else is a ValueError at configuration time, not a
     surprise at request time.
+
+    A spec may also carry ``credential_ids``: a non-empty
+    collection of non-empty credential id strings naming the only
+    credentials this client may act on. When the key is absent the
+    client is unrestricted, matching configurations written before
+    per-credential scoping existed.
     """
     if clients is None:
         return None
@@ -210,7 +231,25 @@ def _validate_state_clients(clients, *, argument="state_clients"):
             raise ValueError(argument + " scopes for %r must be a collection" % client_id) from exc
         if not scope_set or not scope_set <= STATE_SCOPES:
             raise ValueError(argument + " scopes for %r must be a non-empty subset of STATE_SCOPES (read, write, revocations:read, revocations:write, replay:read, replay:write)" % client_id)
-        normalized[client_id] = {"token": token, "scopes": scope_set}
+        credential_ids = spec.get("credential_ids")
+        if credential_ids is not None:
+            if isinstance(credential_ids, (str, bytes)):
+                raise ValueError(argument + " credential_ids for %r must be a collection of credential ids" % client_id)
+            try:
+                credential_id_set = frozenset(credential_ids)
+            except TypeError as exc:
+                raise ValueError(argument + " credential_ids for %r must be a collection" % client_id) from exc
+            if not credential_id_set or any(
+                not isinstance(item, str) or not item
+                for item in credential_id_set
+            ):
+                raise ValueError(argument + " credential_ids for %r must be a non-empty collection of non-empty strings" % client_id)
+            credential_ids = credential_id_set
+        normalized[client_id] = {
+            "token": token,
+            "scopes": scope_set,
+            "credential_ids": credential_ids,
+        }
     return normalized
 
 
@@ -253,13 +292,64 @@ def _required_state_scopes(method, path):
     return frozenset({action, "%s:%s" % (store, action)})
 
 
-def _check_state_auth(authorization, *, token=None, clients=None, method=None, path=None):
+_CREDENTIAL_UNSPECIFIED = object()
+
+
+def _client_spec_for_token(clients, authorization):
+    """Return (client_id, spec) for a presented bearer token, or None."""
+    if not clients or not isinstance(authorization, str):
+        return None
+    for client_id, spec in clients.items():
+        if secrets.compare_digest(authorization, "Bearer " + spec["token"]):
+            return client_id, spec
+    return None
+
+
+def _client_allows_credential(spec, credential_id):
+    """True when a client spec may act on one credential id.
+
+    A spec with no ``credential_ids`` is unrestricted. A restricted
+    spec allows only the exact ids in its set.
+    """
+    allowed = spec.get("credential_ids") if isinstance(spec, dict) else None
+    return allowed is None or credential_id in allowed
+
+
+def _filter_state_entries(data, spec):
+    """A list-endpoint payload narrowed to one restricted client.
+
+    Keeps the payload shape (version plus entries) and drops every
+    entry whose credential id is outside the client's set. An
+    unrestricted spec returns the payload unchanged.
+    """
+    if not isinstance(spec, dict) or spec.get("credential_ids") is None:
+        return data
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+        return data
+    filtered = dict(data)
+    filtered["entries"] = [
+        entry for entry in data["entries"]
+        if isinstance(entry, dict)
+        and _client_allows_credential(spec, entry.get("credential_id"))
+    ]
+    return filtered
+
+
+def _check_state_auth(authorization, *, token=None, clients=None, method=None, path=None, credential_id=_CREDENTIAL_UNSPECIFIED):
     """Check a presented Authorization header against token config.
 
     Returns (status, client_id): (None, client_id) when the request
     may proceed, (401, None) when no known token was presented, and
     (403, client_id) when a known client lacks the needed scope.
     With a single shared token the client id is "shared".
+
+    When ``credential_id`` names the one credential a request acts
+    on, a client restricted by ``credential_ids`` also gets a 403
+    for a credential outside its set. Leaving it unspecified skips
+    the per-credential check, which is what callers that cannot
+    name a single credential (the service guards, the whole-store
+    list endpoints) rely on; those paths enforce or filter
+    per-credential access themselves.
     """
     if token is None and clients is None:
         return None, None
@@ -276,8 +366,34 @@ def _check_state_auth(authorization, *, token=None, clients=None, method=None, p
                 required = frozenset({"read"})
             if not required & spec["scopes"]:
                 return 403, client_id
+            if (
+                credential_id is not _CREDENTIAL_UNSPECIFIED
+                and not _client_allows_credential(spec, credential_id)
+            ):
+                return 403, client_id
             return None, client_id
     return 401, None
+
+
+def _request_credential_id(method, path, payload):
+    """The single credential a state request acts on, or None.
+
+    List endpoints and prune act on the whole store, so they name
+    no single credential and return None here.
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    if method == "GET" and isinstance(path, str) and path.startswith(
+        "/state/revocations/"
+    ):
+        return urllib.parse.unquote(path[len("/state/revocations/"):])
+    if method == "POST" and path in (
+        "/state/revocations",
+        "/state/replay/check-and-record",
+        "/state/replay/lookup",
+    ):
+        credential_id = payload.get("credential_id")
+        return credential_id if isinstance(credential_id, str) else None
+    return None
 
 
 def _auth_headers(auth_token):
@@ -367,22 +483,45 @@ class InProcessTransport:
             raise ValueError("auth_token and auth_clients cannot be combined")
 
     def __call__(self, method, path, payload, headers=None):
+        client_spec = None
         if self._auth_token is not None or self._auth_clients is not None:
             presented = headers.get("Authorization") if isinstance(
                 headers, dict
             ) else None
+            credential_id = _request_credential_id(method, path, payload)
             status, _client = _check_state_auth(
                 presented, token=self._auth_token,
                 clients=self._auth_clients, method=method, path=path,
+                credential_id=(
+                    credential_id
+                    if credential_id is not None
+                    else _CREDENTIAL_UNSPECIFIED
+                ),
             )
             if status == 401:
                 return 401, {"detail": "state backend requires authentication"}
             if status == 403:
                 return 403, {"detail": "state client lacks the required scope"}
+            if self._auth_clients is not None:
+                found = _client_spec_for_token(self._auth_clients, presented)
+                client_spec = found[1] if found else None
+            if (
+                client_spec is not None
+                and client_spec.get("credential_ids") is not None
+                and method == "POST"
+                and path == "/state/replay/prune"
+            ):
+                # Prune is global: a credential-restricted client
+                # must not drop other clients' replay entries.
+                return 403, {
+                    "detail": "credential-restricted state clients may not prune"
+                }
         payload = payload or {}
         try:
             if method == "GET" and path == "/state/revocations":
-                return 200, self.revocations.to_dict()
+                return 200, _filter_state_entries(
+                    self.revocations.to_dict(), client_spec
+                )
             if method == "GET" and path.startswith("/state/revocations/"):
                 credential_id = urllib.parse.unquote(
                     path[len("/state/revocations/"):]
@@ -400,7 +539,9 @@ class InProcessTransport:
                     "entry": self.revocations.get(payload.get("credential_id")),
                 }
             if method == "GET" and path == "/state/replay":
-                return 200, self.replay_store.to_dict()
+                return 200, _filter_state_entries(
+                    self.replay_store.to_dict(), client_spec
+                )
             if method == "POST" and path == "/state/replay/check-and-record":
                 is_new = self.replay_store.check_and_record(
                     payload.get("credential_id"),

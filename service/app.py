@@ -100,7 +100,13 @@ import secrets
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
-from kya.remote import _check_state_auth, _validate_state_clients
+from kya.remote import (
+    _check_state_auth,
+    _client_allows_credential,
+    _client_spec_for_token,
+    _filter_state_entries,
+    _validate_state_clients,
+)
 
 from kya import (
     FileReplayStore,
@@ -302,7 +308,13 @@ def create_app(
             ``replay:read``, and ``replay:write`` (one store each).
             Each machine gets its own token, an unknown token is a
             401, and a known client asking for more than its scopes
-            allow is a 403. Cannot be combined with ``state_token``.
+            allow is a 403. A spec may also carry
+            ``credential_ids``, the only credential ids that client
+            may act on: a request naming another credential is a
+            403 and changes no state, the whole-store list
+            endpoints answer with only that client's entries, and
+            prune, a global operation, is a 403 for a restricted
+            client. Cannot be combined with ``state_token``.
 
     Returns a FastAPI app. The app holds no private key material.
     """
@@ -381,6 +393,35 @@ def create_app(
                     detail="state client lacks the required scope",
                 )
         return guard
+
+    def _state_client_spec(authorization):
+        found = _client_spec_for_token(app.state.state_clients, authorization)
+        return found[1] if found else None
+
+    def _require_credential_access(authorization, credential_id):
+        """403 when a credential-restricted client names another id.
+
+        The scope guard has already authenticated the caller and
+        checked its store scope; this is the per-credential layer.
+        Unrestricted clients and the shared-token and open modes
+        pass unchanged.
+        """
+        spec = _state_client_spec(authorization)
+        if spec is not None and not _client_allows_credential(
+            spec, credential_id
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="state client may not act on this credential",
+            )
+
+    def _require_unrestricted_for_prune(authorization):
+        spec = _state_client_spec(authorization)
+        if spec is not None and spec.get("credential_ids") is not None:
+            raise HTTPException(
+                status_code=403,
+                detail="credential-restricted state clients may not prune",
+            )
 
     state_rev_read = [Depends(_require_state_scope("revocations", "read"))]
     state_rev_write = [Depends(_require_state_scope("revocations", "write"))]
@@ -516,16 +557,25 @@ def create_app(
     # not hidden.
 
     @app.get("/state/revocations", dependencies=state_rev_read)
-    def state_revocations():
-        return app.state.revocations.to_dict()
+    def state_revocations(authorization: str | None = Header(default=None)):
+        return _filter_state_entries(
+            app.state.revocations.to_dict(), _state_client_spec(authorization)
+        )
 
     @app.get("/state/revocations/{credential_id}", dependencies=state_rev_read)
-    def state_revocation_lookup(credential_id: str):
+    def state_revocation_lookup(
+        credential_id: str, authorization: str | None = Header(default=None)
+    ):
+        _require_credential_access(authorization, credential_id)
         entry = app.state.revocations.get(credential_id)
         return {"revoked": entry is not None, "entry": entry}
 
     @app.post("/state/revocations", dependencies=state_rev_write)
-    def state_revoke(request: StateRevokeRequest):
+    def state_revoke(
+        request: StateRevokeRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        _require_credential_access(authorization, request.credential_id)
         try:
             newly = app.state.revocations.revoke(
                 request.credential_id,
@@ -540,11 +590,17 @@ def create_app(
         }
 
     @app.get("/state/replay", dependencies=state_replay_read)
-    def state_replay():
-        return app.state.replay_store.to_dict()
+    def state_replay(authorization: str | None = Header(default=None)):
+        return _filter_state_entries(
+            app.state.replay_store.to_dict(), _state_client_spec(authorization)
+        )
 
     @app.post("/state/replay/check-and-record", dependencies=state_replay_write)
-    def state_check_and_record(request: StateCheckAndRecordRequest):
+    def state_check_and_record(
+        request: StateCheckAndRecordRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        _require_credential_access(authorization, request.credential_id)
         try:
             is_new = app.state.replay_store.check_and_record(
                 request.credential_id,
@@ -556,7 +612,11 @@ def create_app(
         return {"is_new": is_new}
 
     @app.post("/state/replay/lookup", dependencies=state_replay_read)
-    def state_replay_lookup(request: StateLookupRequest):
+    def state_replay_lookup(
+        request: StateLookupRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        _require_credential_access(authorization, request.credential_id)
         return {
             "seen": app.state.replay_store.is_seen(
                 request.credential_id, request.presentation_id
@@ -564,7 +624,11 @@ def create_app(
         }
 
     @app.post("/state/replay/prune", dependencies=state_replay_write)
-    def state_replay_prune(request: StatePruneRequest):
+    def state_replay_prune(
+        request: StatePruneRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        _require_unrestricted_for_prune(authorization)
         try:
             pruned = app.state.replay_store.prune(
                 seen_before=request.seen_before

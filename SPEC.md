@@ -34,8 +34,9 @@ identity: scoped, session-limited, and revocable.
   protection shipped 2026-11-19, shared persistent state shipped
   2026-11-21, remote shared state shipped 2026-11-23, state
   endpoint authentication shipped 2026-11-25, per-client
-  state tokens shipped 2026-11-27, and per-store state scopes
-  shipped 2026-11-29 (see below). No candidate is
+  state tokens shipped 2026-11-27, per-store state scopes
+  shipped 2026-11-29, and per-credential state scopes shipped
+  2026-12-01 (see below). No candidate is
   committed for the next loop yet.
 
 ## Shipped since v0.1
@@ -193,9 +194,31 @@ identity: scoped, session-limited, and revocable.
   surfaces as RemoteStateError on a remote store, which cannot
   even build the other store's client; demo step 21; 18 new
   tests in tests/test_state_store_scopes.py, 364 total green.
-  Honest limits: scopes stop at the store boundary, not the
-  credential, so a revocations:write client can revoke any
-  credential id, and a token still encrypts nothing).
+  Honest limits at the time: scopes stopped at the store
+  boundary, not the credential, so a revocations:write client
+  could revoke any credential id, and a token still encrypts
+  nothing; the per-credential item below shipped 2026-12-01).
+
+- Per-credential state scopes (DONE 2026-12-01: a state client
+  spec may carry credential_ids, the only credential ids that
+  client may act on, validated at configuration time as a
+  non-empty collection of non-empty strings; a request naming
+  another credential is a 403 that changes no state, on both the
+  InProcessTransport backend and the demo service; the
+  whole-store list endpoints answer a restricted client with a
+  filtered view of only its own credentials' entries, so a
+  remote store built on its token works and never sees other
+  clients' state; prune is a 403 for a restricted client because
+  it is a global operation with no per-credential form; a spec
+  without credential_ids is unrestricted, so existing client
+  maps work unchanged, and the restriction combines with the
+  per-store scopes; demo step 22; 20 new tests in
+  tests/test_state_credential_scopes.py, 384 total green.
+  Honest limits: the credential set is a static configuration
+  list, not a registry, so issuing a new credential does not
+  extend any client's set until the backend configuration is
+  updated; ownership is by exact credential id, with no prefix
+  or wildcard matching; and a token still encrypts nothing).
 
 ## Design rules
 - No real money, no real credentials, no vendor lock-in. Pure Python, minimal deps
@@ -317,6 +340,14 @@ identity: scoped, session-limited, and revocable.
     on the backend and the service, broad read/write keep their
     both-stores meaning, a cross-store attempt is a 403 that
     changes no state; demo step 21; 18 new tests, 364 total
+    green).
+19. Per-credential state scopes (DONE 2026-12-01: an optional
+    credential_ids set on a state client spec restricts it to
+    its own credentials; a request naming another credential is
+    a 403 that changes no state on the backend and the service,
+    list endpoints answer restricted clients with a filtered
+    view, prune is a 403 for restricted clients, unrestricted
+    specs are unchanged; demo step 22; 20 new tests, 384 total
     green).
 
 ## Naming and license (suggested)

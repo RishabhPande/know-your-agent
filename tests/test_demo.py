@@ -44,6 +44,9 @@ EXPECTED_LINES = [
     "21. Per-store state (revocations token reads replay): REJECTED (forbidden)",
     "21. Per-store state (replay token): presentation recorded: ACCEPTED (new)",
     "21. Per-store state (replay token reads revocations): REJECTED (forbidden)",
+    "22. Per-credential state (own token): revocation read back: REJECTED (revoked)",
+    "22. Per-credential state (own token revokes another credential): REJECTED (forbidden)",
+    "22. Per-credential state (own token): list filtered to own credentials: ACCEPTED (filtered)",
 ]
 
 

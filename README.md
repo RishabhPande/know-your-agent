@@ -62,6 +62,9 @@ Scope: up to $50 in electronics. Session: 1 hour.
 21. Per-store state (revocations token reads replay): REJECTED (forbidden)
 21. Per-store state (replay token): presentation recorded: ACCEPTED (new)
 21. Per-store state (replay token reads revocations): REJECTED (forbidden)
+22. Per-credential state (own token): revocation read back: REJECTED (revoked)
+22. Per-credential state (own token revokes another credential): REJECTED (forbidden)
+22. Per-credential state (own token): list filtered to own credentials: ACCEPTED (filtered)
 ```
 
 Run the tests with:
@@ -608,14 +611,26 @@ revocation list. The broad scopes keep their both-stores meaning,
 so older configurations work unchanged, and scopes stay exact,
 so a per-store write does not imply a read on the same store.
 
+Per-credential scoping narrows a client further. A client spec
+may carry `credential_ids`, the only credential ids that client
+may act on, so the backend models which client owns which
+credentials. A request naming another credential is a 403 and
+changes no state, the whole-store list endpoints answer a
+restricted client with only its own credentials' entries, and
+prune is a 403 for a restricted client because it is a global
+operation with no per-credential form. A spec without
+`credential_ids` is unrestricted, so older configurations work
+unchanged.
+
 Three honest limits remain. A token encrypts nothing, so tokens
-belong on a TLS-protected or trusted network. Scopes stop at the
-store boundary, not the credential: a client with
-`revocations:write` can revoke any credential id, not just its
-own machines' credentials. And the tokens cover only the state
-contract: the service's other endpoints, like `/revoke`, stay
-unauthenticated, because they are a local demo surface, not a
-deployment API.
+belong on a TLS-protected or trusted network. The credential set
+is a static configuration list, not a registry: issuing a new
+credential does not extend any client's set until the backend
+configuration is updated, and ownership is by exact credential
+id, with no prefix or wildcard matching. And the tokens cover
+only the state contract: the service's other endpoints, like
+`/revoke`, stay unauthenticated, because they are a local demo
+surface, not a deployment API.
 
 ## FastAPI demo service
 
@@ -779,9 +794,13 @@ its scopes; demo step 20. Per-store state scopes shipped
 2026-11-29: clients may instead hold `revocations:read`,
 `revocations:write`, `replay:read`, or `replay:write`, each
 satisfying only its own store, while the broad scopes keep their
-both-stores meaning; demo step 21. The next loop has no committed
-candidate yet. Production authentication and merchant
-integration remain outside this demo's guarantees.
+both-stores meaning; demo step 21. Per-credential state scopes
+shipped 2026-12-01: a client spec may carry `credential_ids`,
+restricting it to its own credentials, with filtered list views
+and prune refused for restricted clients; demo step 22. The
+next loop has no committed candidate yet. Production
+authentication and merchant integration remain outside this
+demo's guarantees.
 
 ## License
 

@@ -554,6 +554,62 @@ def main():
             "REJECTED (forbidden)"
         )
 
+    # Per-credential state scopes: a client can also be restricted
+    # to a named set of credential ids. The own machine holds the
+    # broad scopes but only for the remote demo credential, so it
+    # revokes and reads that credential as before, its attempt to
+    # revoke a credential it does not own is refused and changes
+    # nothing, and its list view is filtered to its own credential
+    # even though the admin machine has revoked another one on the
+    # same backend.
+    remote_id = remote["payload"]["credential_id"]
+    cred_clients = {
+        "own-machine": {
+            "token": "own-token",
+            "scopes": ["read", "write"],
+            "credential_ids": [remote_id],
+        },
+        "admin-machine": {
+            "token": "admin-token", "scopes": ["read", "write"],
+        },
+    }
+    cred_backend = InProcessTransport(auth_clients=cred_clients)
+    admin = RemoteRevocationList(
+        transport=cred_backend, auth_token="admin-token"
+    )
+    admin.revoke("cred-someone-else", reason="admin revocation")
+    own = RemoteRevocationList(
+        transport=cred_backend, auth_token="own-token"
+    )
+    own.revoke_credential(remote, reason="reported stolen")
+    ok, reason = verify_credential(
+        public_key, remote, revoked_ids=own
+    )
+    print(
+        "22. Per-credential state (own token): revocation read "
+        "back: %s" % verdict(ok, reason)
+    )
+    try:
+        own.revoke("cred-not-own", reason="should not work")
+        print(
+            "22. Per-credential state (own token revokes another "
+            "credential): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "22. Per-credential state (own token revokes another "
+            "credential): REJECTED (forbidden)"
+        )
+    print(
+        "22. Per-credential state (own token): list filtered to "
+        "own credentials: %s"
+        % (
+            "ACCEPTED (filtered)"
+            if own.revoked_ids() == {remote_id}
+            else "REJECTED (unfiltered)"
+        )
+    )
+
 
 if __name__ == "__main__":
     main()
