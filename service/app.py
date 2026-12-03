@@ -314,7 +314,9 @@ def create_app(
             403 and changes no state, the whole-store list
             endpoints answer with only that client's entries, and
             prune, a global operation, is a 403 for a restricted
-            client. Cannot be combined with ``state_token``.
+            client. An entry ending in a single ``*`` is a prefix
+            pattern covering every credential id under that
+            prefix. Cannot be combined with ``state_token``.
 
     Returns a FastAPI app. The app holds no private key material.
     """

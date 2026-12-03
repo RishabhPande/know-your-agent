@@ -35,8 +35,9 @@ identity: scoped, session-limited, and revocable.
   2026-11-21, remote shared state shipped 2026-11-23, state
   endpoint authentication shipped 2026-11-25, per-client
   state tokens shipped 2026-11-27, per-store state scopes
-  shipped 2026-11-29, and per-credential state scopes shipped
-  2026-12-01 (see below). No candidate is
+  shipped 2026-11-29, per-credential state scopes shipped
+  2026-12-01, and credential patterns shipped 2026-12-03 (see
+  below). No candidate is
   committed for the next loop yet.
 
 ## Shipped since v0.1
@@ -220,6 +221,27 @@ identity: scoped, session-limited, and revocable.
   updated; ownership is by exact credential id, with no prefix
   or wildcard matching; and a token still encrypts nothing).
 
+- Credential patterns (DONE 2026-12-03: a credential_ids entry
+  ending in a single * is a prefix pattern covering every
+  credential id that starts with the text before the *; the *
+  may appear only once and only at the end, the prefix before
+  it must be non-empty, and a bare * is rejected at
+  configuration time, as are interior and repeated wildcards;
+  exact entries keep their meaning and may be mixed with
+  patterns in one set; a request naming an id no entry covers
+  is a 403 that changes no state, on both the InProcessTransport
+  backend and the demo service; list endpoints answer a
+  pattern-restricted client with a filtered view of only the
+  matching entries, and prune stays a 403 for pattern-restricted
+  clients; demo step 23; 23 new tests in
+  tests/test_state_credential_patterns.py, 407 total green.
+  Honest limits: the credential set is still a static
+  configuration list, not a registry, so a credential minted
+  under a prefix no client holds extends nobody's set until the
+  backend configuration is updated; patterns are prefix-only,
+  with no suffix or interior matching; and a token still
+  encrypts nothing).
+
 ## Design rules
 - No real money, no real credentials, no vendor lock-in. Pure Python, minimal deps
   (cryptography only for v0.1). Every check is offline and deterministic.
@@ -349,6 +371,14 @@ identity: scoped, session-limited, and revocable.
     view, prune is a 403 for restricted clients, unrestricted
     specs are unchanged; demo step 22; 20 new tests, 384 total
     green).
+20. Credential patterns (DONE 2026-12-03: a credential_ids
+    entry ending in a single * is a prefix pattern covering
+    every credential id under that prefix; malformed patterns
+    (a bare *, an interior *, or more than one *) are rejected
+    at configuration time; exact entries and patterns may be
+    mixed; a pattern-restricted client gets filtered list
+    views and no prune, on the backend and the service; demo
+    step 23; 23 new tests, 407 total green).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)

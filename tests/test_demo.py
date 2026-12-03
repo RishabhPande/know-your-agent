@@ -47,6 +47,9 @@ EXPECTED_LINES = [
     "22. Per-credential state (own token): revocation read back: REJECTED (revoked)",
     "22. Per-credential state (own token revokes another credential): REJECTED (forbidden)",
     "22. Per-credential state (own token): list filtered to own credentials: ACCEPTED (filtered)",
+    "23. Credential patterns (fleet token, cred-fleet-*): revocation read back: REJECTED (revoked)",
+    "23. Credential patterns (fleet token revokes outside its prefix): REJECTED (forbidden)",
+    "23. Credential patterns (fleet token): list filtered to matching credentials: ACCEPTED (filtered)",
 ]
 
 

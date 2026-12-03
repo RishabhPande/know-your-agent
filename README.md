@@ -65,6 +65,9 @@ Scope: up to $50 in electronics. Session: 1 hour.
 22. Per-credential state (own token): revocation read back: REJECTED (revoked)
 22. Per-credential state (own token revokes another credential): REJECTED (forbidden)
 22. Per-credential state (own token): list filtered to own credentials: ACCEPTED (filtered)
+23. Credential patterns (fleet token, cred-fleet-*): revocation read back: REJECTED (revoked)
+23. Credential patterns (fleet token revokes outside its prefix): REJECTED (forbidden)
+23. Credential patterns (fleet token): list filtered to matching credentials: ACCEPTED (filtered)
 ```
 
 Run the tests with:
@@ -622,12 +625,24 @@ operation with no per-credential form. A spec without
 `credential_ids` is unrestricted, so older configurations work
 unchanged.
 
+Credential patterns widen one entry in that set. An entry ending
+in a single `*` is a prefix pattern: `cred-fleet-*` covers every
+credential id that starts with `cred-fleet-`, so a fleet machine
+whose credentials are minted under one prefix acts on new ids
+without a configuration change. The `*` may appear only once and
+only at the end, and a bare `*` is a configuration error, not a
+pattern that matches everything. Exact entries and patterns may
+be mixed in one set, and a pattern-restricted client gets the
+same filtered list views and the same ban on prune as an
+exact-id client.
+
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The credential set
-is a static configuration list, not a registry: issuing a new
-credential does not extend any client's set until the backend
-configuration is updated, and ownership is by exact credential
-id, with no prefix or wildcard matching. And the tokens cover
+is still a static configuration list, not a registry: a pattern
+covers new ids under its prefix, but a credential minted under
+a prefix no client holds still extends nobody's set until the
+backend configuration is updated, and patterns are prefix-only,
+with no suffix or interior matching. And the tokens cover
 only the state contract: the service's other endpoints, like
 `/revoke`, stay unauthenticated, because they are a local demo
 surface, not a deployment API.
@@ -797,7 +812,11 @@ satisfying only its own store, while the broad scopes keep their
 both-stores meaning; demo step 21. Per-credential state scopes
 shipped 2026-12-01: a client spec may carry `credential_ids`,
 restricting it to its own credentials, with filtered list views
-and prune refused for restricted clients; demo step 22. The
+and prune refused for restricted clients; demo step 22.
+Credential patterns shipped 2026-12-03: a `credential_ids`
+entry ending in a single `*` is a prefix pattern covering every
+credential id under that prefix, with malformed patterns
+rejected at configuration time; demo step 23. The
 next loop has no committed candidate yet. Production
 authentication and merchant integration remain outside this
 demo's guarantees.

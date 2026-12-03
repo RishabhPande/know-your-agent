@@ -610,6 +610,64 @@ def main():
         )
     )
 
+    # Credential patterns: a restricted client's credential_ids
+    # entries may be prefix patterns instead of exact ids. The
+    # fleet machine holds the broad scopes but only for ids under
+    # the cred-fleet- prefix, so it revokes a fleet credential it
+    # was never individually configured for, its attempt to revoke
+    # a credential outside the prefix is refused and changes
+    # nothing, and its list view shows only the fleet entries even
+    # though the admin machine has revoked another one.
+    pattern_clients = {
+        "fleet-machine": {
+            "token": "fleet-token",
+            "scopes": ["read", "write"],
+            "credential_ids": ["cred-fleet-*"],
+        },
+        "admin-machine": {
+            "token": "admin-token", "scopes": ["read", "write"],
+        },
+    }
+    pattern_backend = InProcessTransport(auth_clients=pattern_clients)
+    pattern_admin = RemoteRevocationList(
+        transport=pattern_backend, auth_token="admin-token"
+    )
+    pattern_admin.revoke("cred-other-1", reason="admin revocation")
+    fleet = RemoteRevocationList(
+        transport=pattern_backend, auth_token="fleet-token"
+    )
+    fleet.revoke("cred-fleet-42", reason="reported stolen")
+    print(
+        "23. Credential patterns (fleet token, cred-fleet-*): "
+        "revocation read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if fleet.is_revoked("cred-fleet-42")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        fleet.revoke("cred-other-2", reason="should not work")
+        print(
+            "23. Credential patterns (fleet token revokes outside "
+            "its prefix): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "23. Credential patterns (fleet token revokes outside "
+            "its prefix): REJECTED (forbidden)"
+        )
+    pattern_admin.revoke("cred-fleet-7", reason="admin revocation")
+    print(
+        "23. Credential patterns (fleet token): list filtered to "
+        "matching credentials: %s"
+        % (
+            "ACCEPTED (filtered)"
+            if fleet.revoked_ids() == {"cred-fleet-42", "cred-fleet-7"}
+            else "REJECTED (unfiltered)"
+        )
+    )
+
 
 if __name__ == "__main__":
     main()

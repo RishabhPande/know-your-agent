@@ -130,12 +130,28 @@ A client spec without ``credential_ids`` is unrestricted, so
 configurations written before per-credential scoping keep
 working unchanged.
 
+Credential patterns widen one entry in that set from a single
+exact id to a whole family of ids. An entry ending in a single
+``*`` is a prefix pattern: ``cred-fleet-*`` matches every
+credential id that starts with ``cred-fleet-``, and a fleet
+machine whose credentials are minted under one prefix no longer
+needs its configuration rewritten for every new credential.
+The ``*`` may appear only once and only at the end, and the
+prefix before it must be non-empty, so a bare ``*`` (which would
+match everything and quietly undo the restriction) and interior
+wildcards are configuration errors, not patterns. Exact entries
+keep their old meaning, patterns and exact ids may be mixed in
+one set, and a pattern-restricted client is restricted in every
+way an exact-id client is, including the filtered list views
+and the ban on prune.
+
 Two honest limits remain. First, a token still does not encrypt
 anything, so tokens belong on a TLS-protected or trusted network.
-Second, the credential set is a static configuration list, not a
-registry: issuing a new credential does not extend any client's
-set until the backend configuration is updated, and ownership is
-by exact credential id, with no prefix or wildcard matching.
+Second, the credential set is still a static configuration list,
+not a registry: a pattern covers new ids under its prefix, but a
+credential minted under a prefix no client holds still extends
+nobody's set until the backend configuration is updated, and
+patterns are prefix-only, with no suffix or interior matching.
 This also covers only the state contract: the demo service's
 other endpoints, including ``/revoke``, stay unauthenticated,
 because they are a local demo surface, not a deployment API.
@@ -201,9 +217,12 @@ def _validate_state_clients(clients, *, argument="state_clients"):
 
     A spec may also carry ``credential_ids``: a non-empty
     collection of non-empty credential id strings naming the only
-    credentials this client may act on. When the key is absent the
-    client is unrestricted, matching configurations written before
-    per-credential scoping existed.
+    credentials this client may act on. An entry ending in a
+    single ``*`` is a prefix pattern matching every id that
+    starts with the text before the ``*``; the ``*`` may appear
+    only once and only at the end, and a bare ``*`` is rejected.
+    When the key is absent the client is unrestricted, matching
+    configurations written before per-credential scoping existed.
     """
     if clients is None:
         return None
@@ -240,10 +259,10 @@ def _validate_state_clients(clients, *, argument="state_clients"):
             except TypeError as exc:
                 raise ValueError(argument + " credential_ids for %r must be a collection" % client_id) from exc
             if not credential_id_set or any(
-                not isinstance(item, str) or not item
+                not _valid_credential_id_entry(item)
                 for item in credential_id_set
             ):
-                raise ValueError(argument + " credential_ids for %r must be a non-empty collection of non-empty strings" % client_id)
+                raise ValueError(argument + " credential_ids for %r must be a non-empty collection of non-empty strings, each an exact credential id or a prefix pattern ending in a single *" % client_id)
             credential_ids = credential_id_set
         normalized[client_id] = {
             "token": token,
@@ -305,14 +324,50 @@ def _client_spec_for_token(clients, authorization):
     return None
 
 
+def _valid_credential_id_entry(item):
+    """True when one ``credential_ids`` entry is well formed.
+
+    An entry is an exact credential id (any non-empty string
+    without a ``*``) or a prefix pattern: a non-empty prefix
+    followed by a single trailing ``*``. A bare ``*``, a ``*``
+    anywhere else, and more than one ``*`` are all rejected, so
+    a pattern can never silently match every credential.
+    """
+    if not isinstance(item, str) or not item:
+        return False
+    if "*" not in item:
+        return True
+    return item.endswith("*") and item.count("*") == 1 and len(item) > 1
+
+
+def _credential_entry_matches(entry, credential_id):
+    """True when one ``credential_ids`` entry covers an id.
+
+    An exact entry matches only itself. A prefix pattern (an
+    entry ending in ``*``) matches every id that starts with
+    the text before the ``*``.
+    """
+    if not isinstance(entry, str) or not isinstance(credential_id, str):
+        return False
+    if entry.endswith("*"):
+        return credential_id.startswith(entry[:-1])
+    return entry == credential_id
+
+
 def _client_allows_credential(spec, credential_id):
     """True when a client spec may act on one credential id.
 
     A spec with no ``credential_ids`` is unrestricted. A restricted
-    spec allows only the exact ids in its set.
+    spec allows only the ids its entries cover: exact entries
+    match themselves, and prefix patterns match every id under
+    their prefix.
     """
     allowed = spec.get("credential_ids") if isinstance(spec, dict) else None
-    return allowed is None or credential_id in allowed
+    if allowed is None:
+        return True
+    return any(
+        _credential_entry_matches(entry, credential_id) for entry in allowed
+    )
 
 
 def _filter_state_entries(data, spec):
