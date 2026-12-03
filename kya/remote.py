@@ -145,6 +145,22 @@ one set, and a pattern-restricted client is restricted in every
 way an exact-id client is, including the filtered list views
 and the ban on prune.
 
+Expiring clients close the standing-token limit of the per-client
+map. A client spec may carry ``expires_at``, a datetime or an
+ISO 8601 string: once the current UTC time is past that moment,
+the client's token stops working everywhere, on the backend and
+on the service. An expired token is answered 401, exactly like
+an unknown token, so a remote store built on it raises
+``RemoteStateError`` and fails closed instead of quietly keeping
+access, and an expired client changes no state. At the expiry
+moment itself the token still works, matching the credential
+rule that a credential is expired only once its ``not_after``
+has passed. A spec without ``expires_at`` never expires, so
+configurations written before expiring clients keep working
+unchanged. Expiry is a wall-clock check on the backend, so the
+machines still need roughly agreeing clocks, the same assumption
+credential session windows already make.
+
 Two honest limits remain. First, a token still does not encrypt
 anything, so tokens belong on a TLS-protected or trusted network.
 Second, the credential set is still a static configuration list,
@@ -163,7 +179,9 @@ import secrets
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
+from .credentials import _parse_iso, _to_utc_iso
 from .replay import ReplayStore, _validate_id
 from .revocation import RevocationList, _validate_credential_id
 
@@ -223,6 +241,12 @@ def _validate_state_clients(clients, *, argument="state_clients"):
     only once and only at the end, and a bare ``*`` is rejected.
     When the key is absent the client is unrestricted, matching
     configurations written before per-credential scoping existed.
+
+    A spec may also carry ``expires_at``: a datetime or an
+    ISO 8601 string after which the client's token stops
+    working. It is normalized to a UTC ``Z`` string here, so the
+    stored spec always carries one canonical form. When the key
+    is absent the client never expires.
     """
     if clients is None:
         return None
@@ -264,12 +288,40 @@ def _validate_state_clients(clients, *, argument="state_clients"):
             ):
                 raise ValueError(argument + " credential_ids for %r must be a non-empty collection of non-empty strings, each an exact credential id or a prefix pattern ending in a single *" % client_id)
             credential_ids = credential_id_set
+        expires_at = spec.get("expires_at")
+        if expires_at is not None:
+            try:
+                expires_at = _to_utc_iso(expires_at)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(argument + " expires_at for %r must be a datetime or ISO 8601 string" % client_id) from exc
         normalized[client_id] = {
             "token": token,
             "scopes": scope_set,
             "credential_ids": credential_ids,
+            "expires_at": expires_at,
         }
     return normalized
+
+
+def _client_expired(spec, now=None):
+    """True when a client spec carries an expiry that has passed.
+
+    The client is expired only once ``now`` (defaulting to the
+    current UTC time) is past ``expires_at``; at the expiry
+    moment itself the token still works, the same rule
+    credentials use for ``not_after``. A spec with no
+    ``expires_at`` never expires.
+    """
+    if not isinstance(spec, dict):
+        return False
+    expires_at = spec.get("expires_at")
+    if expires_at is None:
+        return False
+    check_time = now if now is not None else datetime.now(timezone.utc)
+    if check_time.tzinfo is None:
+        check_time = check_time.replace(tzinfo=timezone.utc)
+    check_time = check_time.astimezone(timezone.utc)
+    return check_time > _parse_iso(expires_at)
 
 
 def _scope_for_state_request(method, path):
@@ -396,7 +448,9 @@ def _check_state_auth(authorization, *, token=None, clients=None, method=None, p
     Returns (status, client_id): (None, client_id) when the request
     may proceed, (401, None) when no known token was presented, and
     (403, client_id) when a known client lacks the needed scope.
-    With a single shared token the client id is "shared".
+    With a single shared token the client id is "shared". A known
+    client whose ``expires_at`` has passed is answered 401, like
+    an unknown token: its access has ended, not merely narrowed.
 
     When ``credential_id`` names the one credential a request acts
     on, a client restricted by ``credential_ids`` also gets a 403
@@ -415,6 +469,8 @@ def _check_state_auth(authorization, *, token=None, clients=None, method=None, p
         return 401, None
     for client_id, spec in clients.items():
         if secrets.compare_digest(presented, "Bearer " + spec["token"]):
+            if _client_expired(spec):
+                return 401, None
             if method:
                 required = _required_state_scopes(method, path)
             else:

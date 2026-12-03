@@ -68,6 +68,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 23. Credential patterns (fleet token, cred-fleet-*): revocation read back: REJECTED (revoked)
 23. Credential patterns (fleet token revokes outside its prefix): REJECTED (forbidden)
 23. Credential patterns (fleet token): list filtered to matching credentials: ACCEPTED (filtered)
+24. Expiring state clients (live token): revocation read back: REJECTED (revoked)
+24. Expiring state clients (expired token): REJECTED (expired)
 ```
 
 Run the tests with:
@@ -816,7 +818,13 @@ and prune refused for restricted clients; demo step 22.
 Credential patterns shipped 2026-12-03: a `credential_ids`
 entry ending in a single `*` is a prefix pattern covering every
 credential id under that prefix, with malformed patterns
-rejected at configuration time; demo step 23. The
+rejected at configuration time; demo step 23. Expiring state
+clients shipped 2026-12-03: a client spec may carry
+`expires_at`, and once that moment has passed the client's
+token is answered 401, like an unknown token, on the backend
+and the service, so a retired machine loses its state access
+on schedule instead of whenever someone edits the
+configuration; demo step 24. The
 next loop has no committed candidate yet. Production
 authentication and merchant integration remain outside this
 demo's guarantees.

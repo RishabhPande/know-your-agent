@@ -50,6 +50,8 @@ EXPECTED_LINES = [
     "23. Credential patterns (fleet token, cred-fleet-*): revocation read back: REJECTED (revoked)",
     "23. Credential patterns (fleet token revokes outside its prefix): REJECTED (forbidden)",
     "23. Credential patterns (fleet token): list filtered to matching credentials: ACCEPTED (filtered)",
+    "24. Expiring state clients (live token): revocation read back: REJECTED (revoked)",
+    "24. Expiring state clients (expired token): REJECTED (expired)",
 ]
 
 

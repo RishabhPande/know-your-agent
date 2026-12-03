@@ -316,7 +316,10 @@ def create_app(
             prune, a global operation, is a 403 for a restricted
             client. An entry ending in a single ``*`` is a prefix
             pattern covering every credential id under that
-            prefix. Cannot be combined with ``state_token``.
+            prefix. A spec may also carry ``expires_at``, a
+            datetime or ISO 8601 string after which that client's
+            token is answered 401, like an unknown token, on every
+            state endpoint. Cannot be combined with ``state_token``.
 
     Returns a FastAPI app. The app holds no private key material.
     """

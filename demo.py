@@ -668,6 +668,52 @@ def main():
         )
     )
 
+    # Expiring state clients: a client spec may carry expires_at.
+    # The live machine's token runs to 2100, so it revokes and
+    # reads back as before. The retired machine's token expired in
+    # 2020, so the backend answers it 401 like an unknown token
+    # and a remote store built on it fails closed at construction
+    # instead of keeping access it should no longer have.
+    expiry_clients = {
+        "live-machine": {
+            "token": "live-token",
+            "scopes": ["read", "write"],
+            "expires_at": "2100-01-01T00:00:00Z",
+        },
+        "retired-machine": {
+            "token": "retired-token",
+            "scopes": ["read", "write"],
+            "expires_at": "2020-01-01T00:00:00Z",
+        },
+    }
+    expiry_backend = InProcessTransport(auth_clients=expiry_clients)
+    live = RemoteRevocationList(
+        transport=expiry_backend, auth_token="live-token"
+    )
+    live.revoke("cred-live-1", reason="reported stolen")
+    print(
+        "24. Expiring state clients (live token): revocation read "
+        "back: %s"
+        % (
+            "REJECTED (revoked)"
+            if live.is_revoked("cred-live-1")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        RemoteRevocationList(
+            transport=expiry_backend, auth_token="retired-token"
+        )
+        print(
+            "24. Expiring state clients (expired token): "
+            "ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "24. Expiring state clients (expired token): "
+            "REJECTED (expired)"
+        )
+
 
 if __name__ == "__main__":
     main()

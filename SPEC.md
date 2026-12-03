@@ -242,6 +242,21 @@ identity: scoped, session-limited, and revocable.
   with no suffix or interior matching; and a token still
   encrypts nothing).
 
+- Expiring state clients (DONE 2026-12-03: a state client spec
+  may carry expires_at, a datetime or an ISO 8601 string
+  validated and normalized to a UTC Z string at configuration
+  time; once the current UTC time is past that moment the
+  client's token is answered 401, like an unknown token, on
+  both the InProcessTransport backend and the demo service, and
+  it changes no state; at the expiry moment itself the token
+  still works, matching the credential rule for not_after; a
+  spec without expires_at never expires, so existing client
+  maps work unchanged; demo step 24; 18 new tests in
+  tests/test_state_client_expiry.py, 425 total green.
+  Honest limits: expiry is a wall-clock check on the backend,
+  so machines still need roughly agreeing clocks, and expiring
+  one client does not rotate any other client's token).
+
 ## Design rules
 - No real money, no real credentials, no vendor lock-in. Pure Python, minimal deps
   (cryptography only for v0.1). Every check is offline and deterministic.
@@ -379,6 +394,12 @@ identity: scoped, session-limited, and revocable.
     mixed; a pattern-restricted client gets filtered list
     views and no prune, on the backend and the service; demo
     step 23; 23 new tests, 407 total green).
+21. Expiring state clients (DONE 2026-12-03: an optional
+    expires_at on a state client spec, validated and
+    normalized at configuration time; a token past its expiry
+    is a 401 that changes no state, on the backend and the
+    service; specs without expires_at never expire; demo
+    step 24; 18 new tests, 425 total green).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)
