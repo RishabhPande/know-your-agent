@@ -319,7 +319,13 @@ def create_app(
             prefix. A spec may also carry ``expires_at``, a
             datetime or ISO 8601 string after which that client's
             token is answered 401, like an unknown token, on every
-            state endpoint. Cannot be combined with ``state_token``.
+            state endpoint. A spec may also carry
+            ``previous_token`` and ``previous_token_expires_at``
+            together: during that grace window the previous token
+            still authenticates as the same client, with the same
+            scopes and credential restriction, and after it the
+            previous token is answered 401. Cannot be combined
+            with ``state_token``.
 
     Returns a FastAPI app. The app holds no private key material.
     """

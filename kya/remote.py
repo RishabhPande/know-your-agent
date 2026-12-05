@@ -161,6 +161,30 @@ unchanged. Expiry is a wall-clock check on the backend, so the
 machines still need roughly agreeing clocks, the same assumption
 credential session windows already make.
 
+Token rotation closes the all-or-nothing limit of replacing a
+client token. Rotating a token used to mean editing the backend
+configuration and the machine's configuration at the same
+moment: get the order wrong and the machine either kept using a
+dead token or the fleet ran two configurations at once. A client
+spec may now carry ``previous_token`` together with
+``previous_token_expires_at``, the end of a bounded grace window.
+During the window both tokens authenticate as the same client,
+with the same scopes and the same credential restriction, on the
+backend and on the service, so the machine can be moved to the
+new token at any point inside the window. Once the current UTC
+time is past the grace deadline the previous token is answered
+401, exactly like an unknown token, and it changes no state; at
+the deadline itself it still works, matching the expiry rule.
+The two keys must be given together, so a previous token can
+never become a permanent second token, the previous token must
+differ from the current one, and every token in the map, current
+or previous, must be unique across clients, so one presented
+token always names exactly one client. A spec without either key
+has no previous token, so configurations written before rotation
+keep working unchanged. Only one previous token is kept: a
+second rotation replaces the first previous token, which then
+stops working at once, not at its old grace deadline.
+
 Two honest limits remain. First, a token still does not encrypt
 anything, so tokens belong on a TLS-protected or trusted network.
 Second, the credential set is still a static configuration list,
@@ -247,6 +271,16 @@ def _validate_state_clients(clients, *, argument="state_clients"):
     working. It is normalized to a UTC ``Z`` string here, so the
     stored spec always carries one canonical form. When the key
     is absent the client never expires.
+
+    A spec may also carry ``previous_token`` and
+    ``previous_token_expires_at`` together: the token this
+    client used before a rotation, and the end of the grace
+    window during which it still authenticates as this client.
+    The grace deadline is normalized the same way as
+    ``expires_at``. Giving one key without the other is an
+    error, the previous token must differ from the current
+    token, and no token, current or previous, may repeat across
+    clients.
     """
     if clients is None:
         return None
@@ -294,11 +328,29 @@ def _validate_state_clients(clients, *, argument="state_clients"):
                 expires_at = _to_utc_iso(expires_at)
             except (TypeError, ValueError) as exc:
                 raise ValueError(argument + " expires_at for %r must be a datetime or ISO 8601 string" % client_id) from exc
+        previous_token = spec.get("previous_token")
+        previous_expires_at = spec.get("previous_token_expires_at")
+        if (previous_token is None) != (previous_expires_at is None):
+            raise ValueError(argument + " previous_token and previous_token_expires_at for %r must be given together" % client_id)
+        if previous_token is not None:
+            if not isinstance(previous_token, str) or not previous_token:
+                raise ValueError(argument + " previous_token for %r must be a non-empty string" % client_id)
+            if previous_token == token:
+                raise ValueError(argument + " previous_token for %r must differ from its current token" % client_id)
+            if previous_token in seen_tokens:
+                raise ValueError(argument + " tokens must be unique per client")
+            seen_tokens.add(previous_token)
+            try:
+                previous_expires_at = _to_utc_iso(previous_expires_at)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(argument + " previous_token_expires_at for %r must be a datetime or ISO 8601 string" % client_id) from exc
         normalized[client_id] = {
             "token": token,
             "scopes": scope_set,
             "credential_ids": credential_ids,
             "expires_at": expires_at,
+            "previous_token": previous_token,
+            "previous_token_expires_at": previous_expires_at,
         }
     return normalized
 
@@ -322,6 +374,47 @@ def _client_expired(spec, now=None):
         check_time = check_time.replace(tzinfo=timezone.utc)
     check_time = check_time.astimezone(timezone.utc)
     return check_time > _parse_iso(expires_at)
+
+
+def _client_previous_expired(spec, now=None):
+    """True when a client spec's rotation grace window has passed.
+
+    The previous token is expired only once ``now`` (defaulting
+    to the current UTC time) is past
+    ``previous_token_expires_at``; at that moment itself it still
+    works, the same rule ``_client_expired`` uses. A spec with no
+    previous token has no grace window to expire.
+    """
+    if not isinstance(spec, dict):
+        return False
+    grace_end = spec.get("previous_token_expires_at")
+    if grace_end is None:
+        return False
+    check_time = now if now is not None else datetime.now(timezone.utc)
+    if check_time.tzinfo is None:
+        check_time = check_time.replace(tzinfo=timezone.utc)
+    check_time = check_time.astimezone(timezone.utc)
+    return check_time > _parse_iso(grace_end)
+
+
+def _presented_token_kind(spec, authorization):
+    """Which of a client's tokens was presented: current or previous.
+
+    Returns "current", "previous", or None. The previous token
+    counts only while its grace window is open; after it, the
+    previous token names nobody, exactly like an unknown token.
+    A client whose own ``expires_at`` has passed is handled by
+    the caller: neither of its tokens works then.
+    """
+    if not isinstance(spec, dict) or not isinstance(authorization, str):
+        return None
+    if secrets.compare_digest(authorization, "Bearer " + spec["token"]):
+        return "current"
+    previous = spec.get("previous_token")
+    if previous is not None and not _client_previous_expired(spec):
+        if secrets.compare_digest(authorization, "Bearer " + previous):
+            return "previous"
+    return None
 
 
 def _scope_for_state_request(method, path):
@@ -367,11 +460,17 @@ _CREDENTIAL_UNSPECIFIED = object()
 
 
 def _client_spec_for_token(clients, authorization):
-    """Return (client_id, spec) for a presented bearer token, or None."""
+    """Return (client_id, spec) for a presented bearer token, or None.
+
+    A client's current token matches, and so does its previous
+    token while the rotation grace window is open, so callers
+    that resolve a token to its client (the filtered list views,
+    the per-credential checks) treat both tokens as that client.
+    """
     if not clients or not isinstance(authorization, str):
         return None
     for client_id, spec in clients.items():
-        if secrets.compare_digest(authorization, "Bearer " + spec["token"]):
+        if _presented_token_kind(spec, authorization) is not None:
             return client_id, spec
     return None
 
@@ -468,7 +567,7 @@ def _check_state_auth(authorization, *, token=None, clients=None, method=None, p
             return None, "shared"
         return 401, None
     for client_id, spec in clients.items():
-        if secrets.compare_digest(presented, "Bearer " + spec["token"]):
+        if _presented_token_kind(spec, presented) is not None:
             if _client_expired(spec):
                 return 401, None
             if method:

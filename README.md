@@ -70,6 +70,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 23. Credential patterns (fleet token): list filtered to matching credentials: ACCEPTED (filtered)
 24. Expiring state clients (live token): revocation read back: REJECTED (revoked)
 24. Expiring state clients (expired token): REJECTED (expired)
+25. Token rotation (previous token, in grace): revocation read back: REJECTED (revoked)
+25. Token rotation (previous token, grace over): REJECTED (expired)
 ```
 
 Run the tests with:
@@ -638,6 +640,21 @@ be mixed in one set, and a pattern-restricted client gets the
 same filtered list views and the same ban on prune as an
 exact-id client.
 
+Token rotation makes replacing a client token a two-step move
+instead of a flag day. A client spec may carry `previous_token`
+together with `previous_token_expires_at`, the end of a bounded
+grace window. During the window both tokens authenticate as the
+same client, with the same scopes and the same credential
+restriction, so the machine can switch to the new token at any
+point inside the window. After the deadline the previous token
+is a 401, like an unknown token, and changes no state; at the
+deadline itself it still works. The two keys must be given
+together, so a previous token can never become a permanent
+second token, and every token in the map, current or previous,
+must be unique across clients. Only one previous token is kept:
+a second rotation replaces the first, which stops working at
+once. A client's own `expires_at`, when set, ends both tokens.
+
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The credential set
 is still a static configuration list, not a registry: a pattern
@@ -824,7 +841,12 @@ clients shipped 2026-12-03: a client spec may carry
 token is answered 401, like an unknown token, on the backend
 and the service, so a retired machine loses its state access
 on schedule instead of whenever someone edits the
-configuration; demo step 24. The
+configuration; demo step 24. Token rotation shipped 2026-12-05:
+a client spec may carry `previous_token` with
+`previous_token_expires_at`, so the old token keeps working as
+the same client through a bounded grace window and is answered
+401 after it, which lets a machine move to its new token
+without a flag day; demo step 25. The
 next loop has no committed candidate yet. Production
 authentication and merchant integration remain outside this
 demo's guarantees.

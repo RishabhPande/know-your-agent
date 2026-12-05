@@ -714,6 +714,59 @@ def main():
             "REJECTED (expired)"
         )
 
+    # Token rotation: a client spec may carry previous_token with
+    # a grace deadline. The rotating machine's old token still
+    # works inside its grace window (to 2100) and reads back the
+    # revocation its new token made, because both tokens are the
+    # same client. The rotated machine's grace window closed in
+    # 2020, so its old token is answered like an unknown token
+    # and a remote store built on it fails closed, while its new
+    # token works as before.
+    rotation_clients = {
+        "rotating-machine": {
+            "token": "new-token",
+            "scopes": ["read", "write"],
+            "previous_token": "old-token",
+            "previous_token_expires_at": "2100-01-01T00:00:00Z",
+        },
+        "rotated-machine": {
+            "token": "fresh-token",
+            "scopes": ["read", "write"],
+            "previous_token": "stale-token",
+            "previous_token_expires_at": "2020-01-01T00:00:00Z",
+        },
+    }
+    rotation_backend = InProcessTransport(auth_clients=rotation_clients)
+    new_store = RemoteRevocationList(
+        transport=rotation_backend, auth_token="new-token"
+    )
+    new_store.revoke("cred-rot-1", reason="reported stolen")
+    old_store = RemoteRevocationList(
+        transport=rotation_backend, auth_token="old-token"
+    )
+    print(
+        "25. Token rotation (previous token, in grace): revocation "
+        "read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if old_store.is_revoked("cred-rot-1")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        RemoteRevocationList(
+            transport=rotation_backend, auth_token="stale-token"
+        )
+        print(
+            "25. Token rotation (previous token, grace over): "
+            "ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "25. Token rotation (previous token, grace over): "
+            "REJECTED (expired)"
+        )
+
 
 if __name__ == "__main__":
     main()

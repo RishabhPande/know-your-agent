@@ -36,8 +36,9 @@ identity: scoped, session-limited, and revocable.
   endpoint authentication shipped 2026-11-25, per-client
   state tokens shipped 2026-11-27, per-store state scopes
   shipped 2026-11-29, per-credential state scopes shipped
-  2026-12-01, and credential patterns shipped 2026-12-03 (see
-  below). No candidate is
+  2026-12-01, credential patterns and expiring state clients
+  shipped 2026-12-03, and token rotation shipped 2026-12-05
+  (see below). No candidate is
   committed for the next loop yet.
 
 ## Shipped since v0.1
@@ -256,6 +257,31 @@ identity: scoped, session-limited, and revocable.
   Honest limits: expiry is a wall-clock check on the backend,
   so machines still need roughly agreeing clocks, and expiring
   one client does not rotate any other client's token).
+- Token rotation (DONE 2026-12-05: a state client spec may
+  carry previous_token together with
+  previous_token_expires_at, the end of a bounded grace window,
+  both validated at configuration time and the deadline
+  normalized to a UTC Z string; the two keys must be given
+  together, the previous token must differ from the current
+  one, and every token in the map, current or previous, must
+  be unique across clients; during the window both tokens
+  authenticate as the same client, with the same scopes and
+  credential restriction, on both the InProcessTransport
+  backend and the demo service, and the previous token
+  resolves to its client for the filtered list views and
+  per-credential checks; once the current UTC time is past
+  the grace deadline the previous token is answered 401, like
+  an unknown token, and changes no state, and at the deadline
+  itself it still works; a client's own expires_at ends both
+  of its tokens; a spec without either key has no previous
+  token, so existing client maps work unchanged; demo step
+  25; 23 new tests in tests/test_state_client_rotation.py,
+  448 total green. Honest limits: only one previous token is
+  kept, so a second rotation stops the first previous token
+  at once rather than at its old grace deadline; the grace
+  check is a wall-clock check on the backend, so machines
+  still need roughly agreeing clocks; and a token still
+  encrypts nothing).
 
 ## Design rules
 - No real money, no real credentials, no vendor lock-in. Pure Python, minimal deps
@@ -400,6 +426,15 @@ identity: scoped, session-limited, and revocable.
     is a 401 that changes no state, on the backend and the
     service; specs without expires_at never expire; demo
     step 24; 18 new tests, 425 total green).
+22. Token rotation (DONE 2026-12-05: an optional previous_token
+    with a required previous_token_expires_at grace deadline
+    on a state client spec, validated at configuration time;
+    both tokens authenticate as the same client during the
+    window, with the same scopes and credential restriction,
+    and the previous token is a 401 that changes no state
+    after it, on the backend and the service; specs without
+    the pair have no previous token; demo step 25; 23 new
+    tests, 448 total green).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)
