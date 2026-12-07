@@ -72,6 +72,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 24. Expiring state clients (expired token): REJECTED (expired)
 25. Token rotation (previous token, in grace): revocation read back: REJECTED (revoked)
 25. Token rotation (previous token, grace over): REJECTED (expired)
+26. Scoped prune (fleet token): own old entry pruned: ACCEPTED (pruned)
+26. Scoped prune (other client's entry survives): ACCEPTED (kept)
 ```
 
 Run the tests with:
@@ -624,10 +626,9 @@ may act on, so the backend models which client owns which
 credentials. A request naming another credential is a 403 and
 changes no state, the whole-store list endpoints answer a
 restricted client with only its own credentials' entries, and
-prune is a 403 for a restricted client because it is a global
-operation with no per-credential form. A spec without
-`credential_ids` is unrestricted, so older configurations work
-unchanged.
+prune drops only that client's own entries (scoped prune,
+below). A spec without `credential_ids` is unrestricted, so
+older configurations work unchanged.
 
 Credential patterns widen one entry in that set. An entry ending
 in a single `*` is a prefix pattern: `cred-fleet-*` covers every
@@ -637,7 +638,7 @@ without a configuration change. The `*` may appear only once and
 only at the end, and a bare `*` is a configuration error, not a
 pattern that matches everything. Exact entries and patterns may
 be mixed in one set, and a pattern-restricted client gets the
-same filtered list views and the same ban on prune as an
+same filtered list views and the same scoped prune as an
 exact-id client.
 
 Token rotation makes replacing a client token a two-step move
@@ -654,6 +655,26 @@ second token, and every token in the map, current or previous,
 must be unique across clients. Only one previous token is kept:
 a second rotation replaces the first, which stops working at
 once. A client's own `expires_at`, when set, ends both tokens.
+
+Scoped prune closes the last all-or-nothing corner of the
+per-credential rules. Prune used to be a 403 for every
+credential-restricted client, because dropping old replay
+entries was a global operation: one client pruning could
+forget another client's spent presentations and reopen their
+replay hole. A restricted client's prune now drops only its
+own entries: the backend resolves the client's exact ids and
+prefix patterns against the entries the store holds and prunes
+with that concrete id set, so the cutoff can be as aggressive
+as the client likes and no other client's entry moves, and the
+count it gets back counts only its own drops. Unrestricted
+clients, the shared token, and the open mode prune globally,
+exactly as before, and prune still needs the replay write
+scope, so a read-only restricted client is still a 403.
+`ReplayStore.prune` itself takes the optional `credential_ids`
+filter, so the per-credential form exists at the store level
+too, not only behind the backends. The demo's step 26 prunes
+with a fleet token and shows the other client's entry
+surviving the same cutoff.
 
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The credential set
@@ -846,7 +867,11 @@ a client spec may carry `previous_token` with
 `previous_token_expires_at`, so the old token keeps working as
 the same client through a bounded grace window and is answered
 401 after it, which lets a machine move to its new token
-without a flag day; demo step 25. The
+without a flag day; demo step 25. Scoped prune shipped
+2026-12-06: prune drops only a credential-restricted client's
+own replay entries instead of being refused outright, on the
+demo service and the in-process backend, with the store-level
+`credential_ids` filter underneath; demo step 26. The
 next loop has no committed candidate yet. Production
 authentication and merchant integration remain outside this
 demo's guarantees.

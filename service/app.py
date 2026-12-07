@@ -105,6 +105,7 @@ from kya.remote import (
     _client_allows_credential,
     _client_spec_for_token,
     _filter_state_entries,
+    _prune_replay_store,
     _validate_state_clients,
 )
 
@@ -313,8 +314,8 @@ def create_app(
             may act on: a request naming another credential is a
             403 and changes no state, the whole-store list
             endpoints answer with only that client's entries, and
-            prune, a global operation, is a 403 for a restricted
-            client. An entry ending in a single ``*`` is a prefix
+            prune drops only that client's own entries, never
+            another client's. An entry ending in a single ``*`` is a prefix
             pattern covering every credential id under that
             prefix. A spec may also carry ``expires_at``, a
             datetime or ISO 8601 string after which that client's
@@ -426,13 +427,20 @@ def create_app(
                 detail="state client may not act on this credential",
             )
 
-    def _require_unrestricted_for_prune(authorization):
-        spec = _state_client_spec(authorization)
-        if spec is not None and spec.get("credential_ids") is not None:
-            raise HTTPException(
-                status_code=403,
-                detail="credential-restricted state clients may not prune",
-            )
+    def _prune_for_client(authorization, seen_before):
+        """Prune replay state, scoped to the caller when restricted.
+
+        An unrestricted caller (or the shared-token and open modes)
+        prunes globally, as prune has always worked. A
+        credential-restricted client prunes only its own entries:
+        ``_prune_replay_store`` resolves its ids and patterns
+        against the store and drops nothing outside them.
+        """
+        return _prune_replay_store(
+            app.state.replay_store,
+            _state_client_spec(authorization),
+            seen_before,
+        )
 
     state_rev_read = [Depends(_require_state_scope("revocations", "read"))]
     state_rev_write = [Depends(_require_state_scope("revocations", "write"))]
@@ -639,11 +647,8 @@ def create_app(
         request: StatePruneRequest,
         authorization: str | None = Header(default=None),
     ):
-        _require_unrestricted_for_prune(authorization)
         try:
-            pruned = app.state.replay_store.prune(
-                seen_before=request.seen_before
-            )
+            pruned = _prune_for_client(authorization, request.seen_before)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"pruned": pruned}

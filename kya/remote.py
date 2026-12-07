@@ -122,13 +122,12 @@ names one credential outside the set is a 403 and changes no
 state. The whole-store list endpoints answer a restricted
 client with a filtered view holding only its own credentials'
 entries, so a remote store built on its token works and simply
-never sees the other clients' state. Prune is the one call a
-restricted client cannot make at all: it is a global operation
-with no per-credential form, so the backend answers 403 rather
-than letting one client drop another client's replay entries.
-A client spec without ``credential_ids`` is unrestricted, so
-configurations written before per-credential scoping keep
-working unchanged.
+never sees the other clients' state. Prune was the one call a
+restricted client could not make at all, because it was a
+global operation with no per-credential form; scoped prune
+(below) gives it one. A client spec without ``credential_ids``
+is unrestricted, so configurations written before per-credential
+scoping keep working unchanged.
 
 Credential patterns widen one entry in that set from a single
 exact id to a whole family of ids. An entry ending in a single
@@ -143,7 +142,7 @@ wildcards are configuration errors, not patterns. Exact entries
 keep their old meaning, patterns and exact ids may be mixed in
 one set, and a pattern-restricted client is restricted in every
 way an exact-id client is, including the filtered list views
-and the ban on prune.
+and the scoped prune described below.
 
 Expiring clients close the standing-token limit of the per-client
 map. A client spec may carry ``expires_at``, a datetime or an
@@ -184,6 +183,24 @@ has no previous token, so configurations written before rotation
 keep working unchanged. Only one previous token is kept: a
 second rotation replaces the first previous token, which then
 stops working at once, not at its old grace deadline.
+
+Scoped prune closes the last all-or-nothing corner of the
+per-credential rules. Prune used to be refused to every
+credential-restricted client (a 403), because dropping old
+replay entries was a global operation: one client pruning
+could forget another client's spent presentations and reopen
+their replay hole. A restricted client's prune now drops only
+its own entries. The backend resolves the client's exact ids
+and prefix patterns against the entries the store holds and
+prunes with that concrete id set, so the cutoff can be as
+aggressive as the client likes and no other client's entry
+moves; the count it gets back counts only its own drops. An
+unrestricted client, the shared token, and the open mode prune
+globally, exactly as before, and prune still needs the replay
+write scope, so a read-only restricted client is still a 403.
+The wire contract is unchanged: the same endpoint, the same
+``{"pruned": count}`` answer, with the scoping decided by the
+backend from the presented token.
 
 Two honest limits remain. First, a token still does not encrypt
 anything, so tokens belong on a TLS-protected or trusted network.
@@ -541,6 +558,29 @@ def _filter_state_entries(data, spec):
     return filtered
 
 
+def _prune_replay_store(store, spec, seen_before):
+    """Prune a replay store, scoped to one client when restricted.
+
+    An unrestricted spec (or no spec at all) prunes globally, the
+    behaviour prune has always had. A credential-restricted spec
+    prunes only its own entries: its exact ids and prefix patterns
+    are resolved against the entries the store currently holds,
+    and the concrete ids go to the store's prune as its
+    per-credential filter, so no other client's entry can drop
+    whatever the cutoff says. The count returned is the count of
+    entries actually dropped, so a restricted client's prune
+    reports only its own drops.
+    """
+    if not isinstance(spec, dict) or spec.get("credential_ids") is None:
+        return store.prune(seen_before=seen_before)
+    own_ids = {
+        entry["credential_id"]
+        for entry in store.entries()
+        if _client_allows_credential(spec, entry["credential_id"])
+    }
+    return store.prune(seen_before=seen_before, credential_ids=own_ids)
+
+
 def _check_state_auth(authorization, *, token=None, clients=None, method=None, path=None, credential_id=_CREDENTIAL_UNSPECIFIED):
     """Check a presented Authorization header against token config.
 
@@ -715,17 +755,6 @@ class InProcessTransport:
             if self._auth_clients is not None:
                 found = _client_spec_for_token(self._auth_clients, presented)
                 client_spec = found[1] if found else None
-            if (
-                client_spec is not None
-                and client_spec.get("credential_ids") is not None
-                and method == "POST"
-                and path == "/state/replay/prune"
-            ):
-                # Prune is global: a credential-restricted client
-                # must not drop other clients' replay entries.
-                return 403, {
-                    "detail": "credential-restricted state clients may not prune"
-                }
         payload = payload or {}
         try:
             if method == "GET" and path == "/state/revocations":
@@ -766,8 +795,10 @@ class InProcessTransport:
                 )
                 return 200, {"seen": seen}
             if method == "POST" and path == "/state/replay/prune":
-                pruned = self.replay_store.prune(
-                    seen_before=payload.get("seen_before")
+                pruned = _prune_replay_store(
+                    self.replay_store,
+                    client_spec,
+                    payload.get("seen_before"),
                 )
                 return 200, {"pruned": pruned}
         except ValueError as exc:

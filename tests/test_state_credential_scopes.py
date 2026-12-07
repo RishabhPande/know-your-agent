@@ -7,7 +7,7 @@ that client may act on. These tests pin the shape: a restricted
 client works normally on its own credentials, a request naming
 another credential is a 403 that changes no state, the list
 endpoints answer with a filtered view of only its own entries,
-prune is refused outright for a restricted client, and a client
+prune drops only a restricted client's own entries, and a client
 without credential_ids keeps the old unrestricted behaviour.
 """
 
@@ -184,7 +184,7 @@ def test_restricted_replay_list_is_filtered_to_own_credentials():
     assert len(admin_view["entries"]) == 2
 
 
-def test_restricted_client_may_not_prune_but_unrestricted_may():
+def test_restricted_client_prunes_only_its_own_entries():
     client = _client(state_clients=CRED_CLIENTS)
     client.post(
         "/state/replay/check-and-record",
@@ -195,18 +195,29 @@ def test_restricted_client_may_not_prune_but_unrestricted_may():
         },
         headers=OWN,
     )
-    assert client.post(
+    client.post(
+        "/state/replay/check-and-record",
+        json={
+            "credential_id": "cred-other",
+            "presentation_id": "p-2",
+            "seen_at": "2026-11-01T00:00:00Z",
+        },
+        headers=ADMIN,
+    )
+    pruned = client.post(
         "/state/replay/prune",
         json={"seen_before": "2026-12-01T00:00:00Z"},
         headers=OWN,
-    ).status_code == 403
+    )
+    assert pruned.json() == {"pruned": 1}
+    admin_view = client.get("/state/replay", headers=ADMIN).json()
+    assert [e["credential_id"] for e in admin_view["entries"]] == ["cred-other"]
     pruned = client.post(
         "/state/replay/prune",
         json={"seen_before": "2026-12-01T00:00:00Z"},
         headers=ADMIN,
     )
     assert pruned.json() == {"pruned": 1}
-
 
 def test_credential_restriction_combines_with_per_store_scopes():
     clients = {
@@ -282,16 +293,19 @@ def test_restricted_remote_store_views_are_filtered():
     assert [e["credential_id"] for e in own_replay.entries()] == ["cred-own"]
 
 
-def test_restricted_remote_replay_prune_fails_closed():
+def test_restricted_remote_replay_prune_is_scoped():
     backend = InProcessTransport(auth_clients=CRED_CLIENTS)
+    admin = RemoteReplayStore(transport=backend, auth_token="admin-token")
+    admin.check_and_record(
+        "cred-other", "p-9", seen_at="2026-11-01T00:00:00Z"
+    )
     replay = RemoteReplayStore(transport=backend, auth_token="own-token")
     replay.check_and_record(
         "cred-own", "p-1", seen_at="2026-11-01T00:00:00Z"
     )
-    with pytest.raises(RemoteStateError):
-        replay.prune(seen_before="2026-12-01T00:00:00Z")
-    assert replay.is_seen("cred-own", "p-1") is True
-
+    assert replay.prune(seen_before="2026-12-01T00:00:00Z") == 1
+    assert replay.is_seen("cred-own", "p-1") is False
+    assert admin.is_seen("cred-other", "p-9") is True
 
 # -- HTTP transport -----------------------------------------------------------------
 

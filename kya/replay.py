@@ -196,7 +196,7 @@ class ReplayStore:
         with self._lock:
             return [dict(entry) for entry in self._entries.values()]
 
-    def prune(self, *, seen_before):
+    def prune(self, *, seen_before, credential_ids=None):
         """Drop entries first seen before a cutoff. Returns the count dropped.
 
         This is the store's only way to shrink, and it is deliberately
@@ -206,13 +206,40 @@ class ReplayStore:
         that is still inside its window reopens the replay hole for
         that credential, so the cutoff should be no later than the
         oldest still-valid credential window the caller cares about.
+
+        ``credential_ids`` narrows the prune to a set of exact
+        credential ids: only entries for those credentials are
+        dropped, and every other entry survives whatever the cutoff
+        says. That is the per-credential form of prune the shared
+        state backends use for credential-restricted clients (see
+        ``kya/remote.py``): the backend resolves the client's exact
+        ids and prefix patterns against the entries it holds and
+        passes the concrete ids here, so one client can clear its
+        own old entries without touching another client's. An empty
+        collection drops nothing. A bare string is a ``ValueError``,
+        not a collection of one-character ids.
         """
         cutoff = _normalize_time(seen_before, "seen_before")
+        allowed = None
+        if credential_ids is not None:
+            if isinstance(credential_ids, (str, bytes)):
+                raise ValueError(
+                    "credential_ids must be a collection of credential ids"
+                )
+            try:
+                allowed = set(credential_ids)
+            except TypeError as exc:
+                raise ValueError(
+                    "credential_ids must be a collection of credential ids"
+                ) from exc
+            for credential_id in allowed:
+                _validate_id(credential_id, "credential_id")
         with self._lock:
             doomed = [
                 key
                 for key, entry in self._entries.items()
                 if entry["seen_at"] < cutoff
+                and (allowed is None or entry["credential_id"] in allowed)
             ]
             for key in doomed:
                 del self._entries[key]

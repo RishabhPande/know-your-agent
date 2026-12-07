@@ -767,6 +767,57 @@ def main():
             "REJECTED (expired)"
         )
 
+    # Scoped prune: prune used to be refused to every
+    # credential-restricted client, because dropping old replay
+    # entries was a global operation and one client's prune could
+    # forget another client's spent presentations. A restricted
+    # client's prune now drops only its own entries. The admin
+    # machine records an old presentation for a fleet credential
+    # and one for its own; the fleet machine prunes with a cutoff
+    # past both, its own entry drops, and the admin entry survives.
+    prune_clients = {
+        "fleet-machine": {
+            "token": "prune-fleet-token",
+            "scopes": ["read", "write"],
+            "credential_ids": ["cred-fleet-*"],
+        },
+        "admin-machine": {
+            "token": "prune-admin-token",
+            "scopes": ["read", "write"],
+        },
+    }
+    prune_backend = InProcessTransport(auth_clients=prune_clients)
+    prune_admin = RemoteReplayStore(
+        transport=prune_backend, auth_token="prune-admin-token"
+    )
+    prune_admin.check_and_record(
+        "cred-fleet-1", "order-1", seen_at="2026-01-01T00:00:00Z"
+    )
+    prune_admin.check_and_record(
+        "cred-other-1", "order-2", seen_at="2026-01-01T00:00:00Z"
+    )
+    prune_fleet = RemoteReplayStore(
+        transport=prune_backend, auth_token="prune-fleet-token"
+    )
+    dropped = prune_fleet.prune(seen_before="2026-06-01T00:00:00Z")
+    print(
+        "26. Scoped prune (fleet token): own old entry pruned: %s"
+        % (
+            "ACCEPTED (pruned)"
+            if dropped == 1
+            and not prune_admin.is_seen("cred-fleet-1", "order-1")
+            else "REJECTED (unpruned)"
+        )
+    )
+    print(
+        "26. Scoped prune (other client's entry survives): %s"
+        % (
+            "ACCEPTED (kept)"
+            if prune_admin.is_seen("cred-other-1", "order-2")
+            else "REJECTED (dropped)"
+        )
+    )
+
 
 if __name__ == "__main__":
     main()

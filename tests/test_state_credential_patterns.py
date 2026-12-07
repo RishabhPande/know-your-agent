@@ -8,8 +8,8 @@ every id under that prefix. These tests pin the shape: a
 pattern client works normally on matching ids, a request naming
 an id outside every pattern is a 403 that changes no state, the
 list endpoints answer with a filtered view of only matching
-entries, prune is still refused for a pattern-restricted
-client, malformed patterns are configuration errors, and exact
+entries, prune drops only a pattern-restricted client's own
+entries, malformed patterns are configuration errors, and exact
 entries keep their old meaning, mixed with patterns or alone.
 """
 
@@ -227,7 +227,7 @@ def test_pattern_replay_list_is_filtered_to_matching_credentials():
     ]
 
 
-def test_pattern_client_may_not_prune_but_unrestricted_may():
+def test_pattern_client_prunes_only_matching_entries():
     client = _client(state_clients=PATTERN_CLIENTS)
     client.post(
         "/state/replay/check-and-record",
@@ -238,18 +238,31 @@ def test_pattern_client_may_not_prune_but_unrestricted_may():
         },
         headers=FLEET,
     )
-    assert client.post(
+    client.post(
+        "/state/replay/check-and-record",
+        json={
+            "credential_id": "cred-other-1",
+            "presentation_id": "p-2",
+            "seen_at": "2026-11-01T00:00:00Z",
+        },
+        headers=ADMIN,
+    )
+    pruned = client.post(
         "/state/replay/prune",
         json={"seen_before": "2026-12-01T00:00:00Z"},
         headers=FLEET,
-    ).status_code == 403
+    )
+    assert pruned.json() == {"pruned": 1}
+    admin_view = client.get("/state/replay", headers=ADMIN).json()
+    assert [e["credential_id"] for e in admin_view["entries"]] == [
+        "cred-other-1"
+    ]
     pruned = client.post(
         "/state/replay/prune",
         json={"seen_before": "2026-12-01T00:00:00Z"},
         headers=ADMIN,
     )
     assert pruned.json() == {"pruned": 1}
-
 
 def test_pattern_restriction_combines_with_per_store_scopes():
     clients = {
@@ -336,16 +349,19 @@ def test_pattern_remote_store_views_are_filtered():
     ]
 
 
-def test_pattern_remote_replay_prune_fails_closed():
+def test_pattern_remote_replay_prune_is_scoped():
     backend = InProcessTransport(auth_clients=PATTERN_CLIENTS)
+    admin = RemoteReplayStore(transport=backend, auth_token="admin-token")
+    admin.check_and_record(
+        "cred-other-1", "p-9", seen_at="2026-11-01T00:00:00Z"
+    )
     replay = RemoteReplayStore(transport=backend, auth_token="fleet-token")
     replay.check_and_record(
         "cred-fleet-1", "p-1", seen_at="2026-11-01T00:00:00Z"
     )
-    with pytest.raises(RemoteStateError):
-        replay.prune(seen_before="2026-12-01T00:00:00Z")
-    assert replay.is_seen("cred-fleet-1", "p-1") is True
-
+    assert replay.prune(seen_before="2026-12-01T00:00:00Z") == 1
+    assert replay.is_seen("cred-fleet-1", "p-1") is False
+    assert admin.is_seen("cred-other-1", "p-9") is True
 
 def test_new_id_under_a_held_prefix_needs_no_new_configuration():
     backend = InProcessTransport(auth_clients=PATTERN_CLIENTS)

@@ -281,10 +281,12 @@ class FileReplayStore(ReplayStore):
                 self._persist_locked()
             return is_new
 
-    def prune(self, *, seen_before):
+    def prune(self, *, seen_before, credential_ids=None):
         with _locked(self._path):
             self._reload_locked()
-            dropped = super().prune(seen_before=seen_before)
+            dropped = super().prune(
+                seen_before=seen_before, credential_ids=credential_ids
+            )
             if dropped:
                 self._persist_locked()
             return dropped

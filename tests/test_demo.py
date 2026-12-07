@@ -54,6 +54,8 @@ EXPECTED_LINES = [
     "24. Expiring state clients (expired token): REJECTED (expired)",
     "25. Token rotation (previous token, in grace): revocation read back: REJECTED (revoked)",
     "25. Token rotation (previous token, grace over): REJECTED (expired)",
+    "26. Scoped prune (fleet token): own old entry pruned: ACCEPTED (pruned)",
+    "26. Scoped prune (other client's entry survives): ACCEPTED (kept)",
 ]
 
 

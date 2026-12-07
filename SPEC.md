@@ -37,7 +37,8 @@ identity: scoped, session-limited, and revocable.
   state tokens shipped 2026-11-27, per-store state scopes
   shipped 2026-11-29, per-credential state scopes shipped
   2026-12-01, credential patterns and expiring state clients
-  shipped 2026-12-03, and token rotation shipped 2026-12-05
+  shipped 2026-12-03, token rotation shipped 2026-12-05, and
+  scoped prune shipped 2026-12-06
   (see below). No candidate is
   committed for the next loop yet.
 
@@ -282,6 +283,27 @@ identity: scoped, session-limited, and revocable.
   check is a wall-clock check on the backend, so machines
   still need roughly agreeing clocks; and a token still
   encrypts nothing).
+- Scoped prune (DONE 2026-12-06: ReplayStore.prune gains an
+  optional credential_ids filter of exact credential ids, with
+  the same filter on FileReplayStore; the state backends
+  (InProcessTransport and the demo service) resolve a
+  credential-restricted client's exact ids and prefix patterns
+  against the entries the store holds and prune with that
+  concrete id set, so a restricted client's prune drops only
+  its own replay entries and reports only its own drops,
+  instead of the 403 every restricted client got before;
+  unrestricted clients, the shared token, and the open mode
+  prune globally as before, prune still needs the replay write
+  scope, and the wire contract is unchanged; the four legacy
+  tests that pinned the old ban now pin the scoped behaviour;
+  demo step 26; 22 new tests in
+  tests/test_state_scoped_prune.py, 470 total green. Honest
+  limits: the scoping is decided by the backend from the
+  presented token, so it is only as strong as the backend's
+  client map; a restricted client still cannot drop an entry
+  whose credential id its set does not cover, even one its own
+  machine recorded, if the id sits outside its set; and a token
+  still encrypts nothing).
 
 ## Design rules
 - No real money, no real credentials, no vendor lock-in. Pure Python, minimal deps
@@ -435,6 +457,14 @@ identity: scoped, session-limited, and revocable.
     after it, on the backend and the service; specs without
     the pair have no previous token; demo step 25; 23 new
     tests, 448 total green).
+23. Scoped prune (DONE 2026-12-06: an optional credential_ids
+    filter on ReplayStore.prune and FileReplayStore.prune; a
+    credential-restricted state client's prune drops only its
+    own replay entries on the backend and the service, with
+    its exact ids and prefix patterns resolved against the
+    store's current entries, instead of the outright 403 from
+    before; unrestricted clients prune globally as before;
+    demo step 26; 22 new tests, 470 total green).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)
