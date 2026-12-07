@@ -818,6 +818,62 @@ def main():
         )
     )
 
+    # Multiple previous tokens: a client spec may also carry
+    # previous_tokens, one entry per earlier rotation, each with
+    # its own grace deadline. The twice-rotated machine's middle
+    # token still works inside its own window (to 2100) and reads
+    # back the revocation its current token made, while its
+    # oldest token, whose window closed in 2020, is answered like
+    # an unknown token and a remote store built on it fails
+    # closed, even though the middle token from the same client
+    # still works.
+    multi_clients = {
+        "twice-rotated-machine": {
+            "token": "multi-new-token",
+            "scopes": ["read", "write"],
+            "previous_tokens": [
+                {
+                    "token": "multi-mid-token",
+                    "expires_at": "2100-01-01T00:00:00Z",
+                },
+                {
+                    "token": "multi-old-token",
+                    "expires_at": "2020-01-01T00:00:00Z",
+                },
+            ],
+        },
+    }
+    multi_backend = InProcessTransport(auth_clients=multi_clients)
+    multi_new = RemoteRevocationList(
+        transport=multi_backend, auth_token="multi-new-token"
+    )
+    multi_new.revoke("cred-multi-1", reason="reported stolen")
+    multi_mid = RemoteRevocationList(
+        transport=multi_backend, auth_token="multi-mid-token"
+    )
+    print(
+        "27. Multiple previous tokens (middle token, in grace): "
+        "revocation read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if multi_mid.is_revoked("cred-multi-1")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        RemoteRevocationList(
+            transport=multi_backend, auth_token="multi-old-token"
+        )
+        print(
+            "27. Multiple previous tokens (oldest token, grace "
+            "over): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "27. Multiple previous tokens (oldest token, grace "
+            "over): REJECTED (expired)"
+        )
+
 
 if __name__ == "__main__":
     main()

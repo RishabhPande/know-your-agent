@@ -37,9 +37,9 @@ identity: scoped, session-limited, and revocable.
   state tokens shipped 2026-11-27, per-store state scopes
   shipped 2026-11-29, per-credential state scopes shipped
   2026-12-01, credential patterns and expiring state clients
-  shipped 2026-12-03, token rotation shipped 2026-12-05, and
-  scoped prune shipped 2026-12-06
-  (see below). No candidate is
+  shipped 2026-12-03, token rotation shipped 2026-12-05,
+  scoped prune shipped 2026-12-06, and multiple previous
+  tokens shipped 2026-12-07 (see below). No candidate is
   committed for the next loop yet.
 
 ## Shipped since v0.1
@@ -277,12 +277,13 @@ identity: scoped, session-limited, and revocable.
   of its tokens; a spec without either key has no previous
   token, so existing client maps work unchanged; demo step
   25; 23 new tests in tests/test_state_client_rotation.py,
-  448 total green. Honest limits: only one previous token is
-  kept, so a second rotation stops the first previous token
-  at once rather than at its old grace deadline; the grace
-  check is a wall-clock check on the backend, so machines
-  still need roughly agreeing clocks; and a token still
-  encrypts nothing).
+  448 total green. Honest limit at the time: only one previous
+  token was kept, so a second rotation stopped the first
+  previous token at once rather than at its old grace
+  deadline; that limit is closed by multiple previous tokens
+  below. The grace check is a wall-clock check on the backend,
+  so machines still need roughly agreeing clocks; and a token
+  still encrypts nothing).
 - Scoped prune (DONE 2026-12-06: ReplayStore.prune gains an
   optional credential_ids filter of exact credential ids, with
   the same filter on FileReplayStore; the state backends
@@ -303,6 +304,25 @@ identity: scoped, session-limited, and revocable.
   client map; a restricted client still cannot drop an entry
   whose credential id its set does not cover, even one its own
   machine recorded, if the id sits outside its set; and a token
+  still encrypts nothing).
+- Multiple previous tokens (DONE 2026-12-07: a state client
+  spec gains an optional previous_tokens list of token and
+  expires_at entries, one per earlier rotation, each validated
+  and normalized at configuration time; the singular
+  previous_token pair and the list merge into one set, and the
+  normalized singular fields keep naming the first entry; each
+  entry authenticates as the client until its own grace
+  deadline passes and is a 401 that changes no state after it,
+  on the backend and the service, with the client's scopes,
+  credential restriction, scoped prune, and expires_at applying
+  to every entry; every token must differ from the current
+  token and repeat no token anywhere in the map; demo step 27;
+  29 new tests in tests/test_state_client_multi_rotation.py,
+  499 total green. Honest limits: the set is still a static
+  configuration list, so rotating still means editing the
+  backend configuration once per rotation, only less urgently;
+  each grace check is a wall-clock check on the backend, so
+  machines still need roughly agreeing clocks; and a token
   still encrypts nothing).
 
 ## Design rules
@@ -465,6 +485,15 @@ identity: scoped, session-limited, and revocable.
     store's current entries, instead of the outright 403 from
     before; unrestricted clients prune globally as before;
     demo step 26; 22 new tests, 470 total green).
+24. Multiple previous tokens (DONE 2026-12-07: an optional
+    previous_tokens list on a state client spec, one token and
+    expires_at entry per earlier rotation, merged with the
+    singular pair into one previous-token set; each entry
+    authenticates as the client until its own grace deadline
+    and is a 401 after it, on the backend and the service, with
+    the client's scopes, credential restriction, scoped prune,
+    and expires_at applying to every entry; demo step 27; 29
+    new tests, 499 total green).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)

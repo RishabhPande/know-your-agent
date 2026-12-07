@@ -74,6 +74,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 25. Token rotation (previous token, grace over): REJECTED (expired)
 26. Scoped prune (fleet token): own old entry pruned: ACCEPTED (pruned)
 26. Scoped prune (other client's entry survives): ACCEPTED (kept)
+27. Multiple previous tokens (middle token, in grace): revocation read back: REJECTED (revoked)
+27. Multiple previous tokens (oldest token, grace over): REJECTED (expired)
 ```
 
 Run the tests with:
@@ -652,9 +654,22 @@ is a 401, like an unknown token, and changes no state; at the
 deadline itself it still works. The two keys must be given
 together, so a previous token can never become a permanent
 second token, and every token in the map, current or previous,
-must be unique across clients. Only one previous token is kept:
-a second rotation replaces the first, which stops working at
-once. A client's own `expires_at`, when set, ends both tokens.
+must be unique across clients. A client's own `expires_at`,
+when set, ends both tokens.
+
+Multiple previous tokens widen that grace to a fleet that
+rotates more than once. A client spec may also carry
+`previous_tokens`, a list of `{"token": ..., "expires_at": ...}`
+entries, one per earlier rotation. Each entry keeps its own
+grace deadline: the middle token from two rotations ago works
+until its own deadline passes, and the oldest token stops at
+its own earlier deadline, not at the moment the newer rotation
+landed. The singular pair and the list may be given together
+and merge into one set of previous tokens, each token still
+unique across the whole map and each inheriting the client's
+scopes, credential restriction, and `expires_at`. The demo's
+step 27 rotates a machine twice and shows the middle token
+reading back a revocation while the oldest token is refused.
 
 Scoped prune closes the last all-or-nothing corner of the
 per-credential rules. Prune used to be a 403 for every
@@ -871,8 +886,13 @@ without a flag day; demo step 25. Scoped prune shipped
 2026-12-06: prune drops only a credential-restricted client's
 own replay entries instead of being refused outright, on the
 demo service and the in-process backend, with the store-level
-`credential_ids` filter underneath; demo step 26. The
-next loop has no committed candidate yet. Production
+`credential_ids` filter underneath; demo step 26. Multiple
+previous tokens shipped 2026-12-07: a client spec may carry
+`previous_tokens`, a list of token entries each with its own
+grace deadline, merged with the singular pair, so a second
+rotation no longer stops the first previous token at once;
+demo step 27. The next loop has no committed candidate yet.
+Production
 authentication and merchant integration remain outside this
 demo's guarantees.
 

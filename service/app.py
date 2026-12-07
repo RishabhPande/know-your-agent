@@ -325,8 +325,13 @@ def create_app(
             together: during that grace window the previous token
             still authenticates as the same client, with the same
             scopes and credential restriction, and after it the
-            previous token is answered 401. Cannot be combined
-            with ``state_token``.
+            previous token is answered 401. A spec may also carry
+            ``previous_tokens``, a list of ``{"token": ...,
+            "expires_at": ...}`` entries, one per earlier
+            rotation, each keeping its own grace deadline; the
+            singular pair and the list merge into one set of
+            previous tokens. Cannot be combined with
+            ``state_token``.
 
     Returns a FastAPI app. The app holds no private key material.
     """

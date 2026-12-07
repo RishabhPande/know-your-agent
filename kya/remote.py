@@ -180,9 +180,26 @@ differ from the current one, and every token in the map, current
 or previous, must be unique across clients, so one presented
 token always names exactly one client. A spec without either key
 has no previous token, so configurations written before rotation
-keep working unchanged. Only one previous token is kept: a
-second rotation replaces the first previous token, which then
-stops working at once, not at its old grace deadline.
+keep working unchanged.
+
+Multiple previous tokens close the one-previous-token limit of
+the first rotation support. Keeping only one previous token
+meant a second rotation stopped the first previous token at
+once, not at its own grace deadline, so a slow machine that had
+not yet moved off the oldest token lost access mid-rollout. A
+client spec may now also carry ``previous_tokens``, a list of
+``{"token": ..., "expires_at": ...}`` entries, one per earlier
+rotation. Each entry keeps its own grace deadline: an entry
+authenticates as the client until its own deadline passes, and
+then it is answered 401 and changes no state, whatever the
+other entries say. The singular pair and the list may be given
+together and are merged into one set of previous tokens. Every
+token in the set must differ from the current token and from
+every other token in the whole client map, current or previous,
+so one presented token still names exactly one client. An entry
+with a missing or extra key, an empty token, or a bad deadline
+is a configuration error. A spec with neither form has no
+previous tokens, so older configurations keep working unchanged.
 
 Scoped prune closes the last all-or-nothing corner of the
 per-credential rules. Prune used to be refused to every
@@ -298,6 +315,16 @@ def _validate_state_clients(clients, *, argument="state_clients"):
     error, the previous token must differ from the current
     token, and no token, current or previous, may repeat across
     clients.
+
+    A spec may also carry ``previous_tokens``: a non-empty list
+    of ``{"token": ..., "expires_at": ...}`` dicts, one per
+    earlier rotation, each with its own grace deadline,
+    normalized the same way. The singular pair and the list are
+    merged: the normalized spec carries the merged set under
+    ``previous_tokens``, and the singular fields keep naming the
+    first entry, so older readers of the normalized spec keep
+    working. Each list token must differ from the current token
+    and repeat no token anywhere in the map.
     """
     if clients is None:
         return None
@@ -349,6 +376,7 @@ def _validate_state_clients(clients, *, argument="state_clients"):
         previous_expires_at = spec.get("previous_token_expires_at")
         if (previous_token is None) != (previous_expires_at is None):
             raise ValueError(argument + " previous_token and previous_token_expires_at for %r must be given together" % client_id)
+        previous_tokens = []
         if previous_token is not None:
             if not isinstance(previous_token, str) or not previous_token:
                 raise ValueError(argument + " previous_token for %r must be a non-empty string" % client_id)
@@ -361,6 +389,36 @@ def _validate_state_clients(clients, *, argument="state_clients"):
                 previous_expires_at = _to_utc_iso(previous_expires_at)
             except (TypeError, ValueError) as exc:
                 raise ValueError(argument + " previous_token_expires_at for %r must be a datetime or ISO 8601 string" % client_id) from exc
+            previous_tokens.append({
+                "token": previous_token,
+                "expires_at": previous_expires_at,
+            })
+        previous_tokens_spec = spec.get("previous_tokens")
+        if previous_tokens_spec is not None:
+            if not isinstance(previous_tokens_spec, (list, tuple)) or not previous_tokens_spec:
+                raise ValueError(argument + " previous_tokens for %r must be a non-empty list of token entries" % client_id)
+            for entry in previous_tokens_spec:
+                if not isinstance(entry, dict) or set(entry) != {"token", "expires_at"}:
+                    raise ValueError(argument + " previous_tokens entries for %r must be dicts with exactly a token and an expires_at" % client_id)
+                entry_token = entry.get("token")
+                if not isinstance(entry_token, str) or not entry_token:
+                    raise ValueError(argument + " previous_tokens token for %r must be a non-empty string" % client_id)
+                if entry_token == token:
+                    raise ValueError(argument + " previous_tokens token for %r must differ from its current token" % client_id)
+                if entry_token in seen_tokens:
+                    raise ValueError(argument + " tokens must be unique per client")
+                seen_tokens.add(entry_token)
+                try:
+                    entry_expires_at = _to_utc_iso(entry.get("expires_at"))
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(argument + " previous_tokens expires_at for %r must be a datetime or ISO 8601 string" % client_id) from exc
+                previous_tokens.append({
+                    "token": entry_token,
+                    "expires_at": entry_expires_at,
+                })
+        if previous_tokens:
+            previous_token = previous_tokens[0]["token"]
+            previous_expires_at = previous_tokens[0]["expires_at"]
         normalized[client_id] = {
             "token": token,
             "scopes": scope_set,
@@ -368,6 +426,7 @@ def _validate_state_clients(clients, *, argument="state_clients"):
             "expires_at": expires_at,
             "previous_token": previous_token,
             "previous_token_expires_at": previous_expires_at,
+            "previous_tokens": previous_tokens,
         }
     return normalized
 
@@ -414,22 +473,69 @@ def _client_previous_expired(spec, now=None):
     return check_time > _parse_iso(grace_end)
 
 
+def _previous_entry_expired(entry, now=None):
+    """True when one previous-token entry's grace window has passed.
+
+    The entry is expired only once ``now`` (defaulting to the
+    current UTC time) is past its ``expires_at``; at that moment
+    itself the token still works, the same rule
+    ``_client_previous_expired`` uses for the singular pair.
+    """
+    if not isinstance(entry, dict):
+        return True
+    grace_end = entry.get("expires_at")
+    if grace_end is None:
+        return True
+    check_time = now if now is not None else datetime.now(timezone.utc)
+    if check_time.tzinfo is None:
+        check_time = check_time.replace(tzinfo=timezone.utc)
+    check_time = check_time.astimezone(timezone.utc)
+    return check_time > _parse_iso(grace_end)
+
+
+def _previous_token_entries(spec):
+    """All previous-token entries of a spec, as token/deadline dicts.
+
+    Normalized specs carry the merged set under
+    ``previous_tokens``. A hand-built spec that carries only the
+    singular pair is read from that pair, so older callers and
+    tests keep working.
+    """
+    if not isinstance(spec, dict):
+        return []
+    entries = spec.get("previous_tokens")
+    if entries:
+        return list(entries)
+    previous = spec.get("previous_token")
+    if previous is not None:
+        return [{
+            "token": previous,
+            "expires_at": spec.get("previous_token_expires_at"),
+        }]
+    return []
+
+
 def _presented_token_kind(spec, authorization):
     """Which of a client's tokens was presented: current or previous.
 
-    Returns "current", "previous", or None. The previous token
-    counts only while its grace window is open; after it, the
-    previous token names nobody, exactly like an unknown token.
-    A client whose own ``expires_at`` has passed is handled by
-    the caller: neither of its tokens works then.
+    Returns "current", "previous", or None. A previous token
+    counts only while its own grace window is open; after it,
+    that token names nobody, exactly like an unknown token,
+    whatever the client's other previous tokens say. A client
+    whose own ``expires_at`` has passed is handled by the
+    caller: none of its tokens works then.
     """
     if not isinstance(spec, dict) or not isinstance(authorization, str):
         return None
     if secrets.compare_digest(authorization, "Bearer " + spec["token"]):
         return "current"
-    previous = spec.get("previous_token")
-    if previous is not None and not _client_previous_expired(spec):
-        if secrets.compare_digest(authorization, "Bearer " + previous):
+    for entry in _previous_token_entries(spec):
+        entry_token = entry.get("token") if isinstance(entry, dict) else None
+        if not isinstance(entry_token, str) or not entry_token:
+            continue
+        if _previous_entry_expired(entry):
+            continue
+        if secrets.compare_digest(authorization, "Bearer " + entry_token):
             return "previous"
     return None
 
