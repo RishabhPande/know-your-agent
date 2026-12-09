@@ -58,6 +58,10 @@ EXPECTED_LINES = [
     "26. Scoped prune (other client's entry survives): ACCEPTED (kept)",
     "27. Multiple previous tokens (middle token, in grace): revocation read back: REJECTED (revoked)",
     "27. Multiple previous tokens (oldest token, grace over): REJECTED (expired)",
+    "28. Credential registry (before registration): REJECTED (forbidden)",
+    "28. Credential registry (admin registers cred-reg-2): ACCEPTED (registered)",
+    "28. Credential registry (after registration): revocation read back: REJECTED (revoked)",
+    "28. Credential registry (after removal): REJECTED (forbidden)",
 ]
 
 

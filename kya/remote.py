@@ -40,6 +40,14 @@ already speak:
 - ``POST /state/replay/lookup`` returns ``{"seen": bool}``.
 - ``POST /state/replay/prune`` with ``{"seen_before": ...}`` returns
   ``{"pruned": count}``.
+- ``GET /state/registry`` returns the credential registry in
+  ``CredentialRegistry.to_dict`` form.
+- ``POST /state/registry`` with ``{"client": ..., "credential_id": ...,
+  "registered_at": ...}`` registers one credential entry for one
+  named client and returns ``{"registered": newly, "entry": entry}``.
+- ``POST /state/registry/remove`` with ``{"client": ...,
+  "credential_id": ...}`` removes one registration and returns
+  ``{"removed": bool, "entry": entry-or-null}``.
 
 Fail-closed rules:
 
@@ -219,16 +227,52 @@ The wire contract is unchanged: the same endpoint, the same
 ``{"pruned": count}`` answer, with the scoping decided by the
 backend from the presented token.
 
+The credential registry closes the static-configuration limit of
+the per-credential set. Until now a client's credential set lived
+only in the backend configuration: a credential minted under a
+prefix no client held extended nobody's set until someone edited
+that configuration and restarted the backend. A backend now also
+holds a ``CredentialRegistry``: runtime registrations that add one
+credential entry (an exact id or a prefix pattern, validated the
+same way as configuration entries) to one named client's effective
+set, and removals that take a registration back. The effective set
+a request is checked against is the configuration set plus the
+client's registrations, everywhere the set is used: the
+per-credential checks, the filtered list views, and the scoped
+prune. Registrations are keyed by client name, so they survive
+that client's token rotations and apply to its previous tokens
+inside their grace windows, exactly like its configuration set.
+
+Administration is deliberately narrow, because a registry that
+anyone can widen is worse than a static list. Registering and
+removing need the broad ``write`` scope and listing needs the
+broad ``read`` scope: the per-store scopes never administer the
+registry. The acting client may never register for itself, so no
+client can widen its own set. A credential-restricted acting
+client may only register entries its own effective set already
+covers, so a restricted administrator can pass on part of what it
+holds but can never mint access it does not have; an unrestricted
+acting client may register any well-formed entry. The target must
+be a named client in the backend's client map, so the registry
+exists only in per-client mode: in the open and shared-token modes
+a registration is a validation error, not a grant to nobody.
+Registering a pair that is already registered is a harmless
+no-op that reports ``registered: False`` and keeps the original
+registration.
+``RemoteCredentialRegistry`` is the client side of the three
+registry calls, with the same fail-closed behaviour as the remote
+stores.
+
 Two honest limits remain. First, a token still does not encrypt
 anything, so tokens belong on a TLS-protected or trusted network.
-Second, the credential set is still a static configuration list,
-not a registry: a pattern covers new ids under its prefix, but a
-credential minted under a prefix no client holds still extends
-nobody's set until the backend configuration is updated, and
-patterns are prefix-only, with no suffix or interior matching.
-This also covers only the state contract: the demo service's
-other endpoints, including ``/revoke``, stay unauthenticated,
-because they are a local demo surface, not a deployment API.
+Second, the registry lives in the backend's memory, like the
+service's revocation and replay state in the demo: a backend
+restart forgets every registration, while configuration sets
+survive because they are configuration. Patterns are still
+prefix-only, with no suffix or interior matching. This also
+covers only the state contract: the demo service's other
+endpoints, including ``/revoke``, stay unauthenticated, because
+they are a local demo surface, not a deployment API.
 """
 
 import inspect
@@ -628,23 +672,28 @@ def _credential_entry_matches(entry, credential_id):
     return entry == credential_id
 
 
-def _client_allows_credential(spec, credential_id):
+def _client_allows_credential(spec, credential_id, extra_entries=None):
     """True when a client spec may act on one credential id.
 
     A spec with no ``credential_ids`` is unrestricted. A restricted
     spec allows only the ids its entries cover: exact entries
     match themselves, and prefix patterns match every id under
-    their prefix.
+    their prefix. ``extra_entries`` carries the client's registry
+    registrations, which widen the configuration set in exactly
+    the same way, entry for entry.
     """
     allowed = spec.get("credential_ids") if isinstance(spec, dict) else None
     if allowed is None:
         return True
+    entries = list(allowed)
+    if extra_entries:
+        entries.extend(extra_entries)
     return any(
-        _credential_entry_matches(entry, credential_id) for entry in allowed
+        _credential_entry_matches(entry, credential_id) for entry in entries
     )
 
 
-def _filter_state_entries(data, spec):
+def _filter_state_entries(data, spec, extra_entries=None):
     """A list-endpoint payload narrowed to one restricted client.
 
     Keeps the payload shape (version plus entries) and drops every
@@ -659,12 +708,14 @@ def _filter_state_entries(data, spec):
     filtered["entries"] = [
         entry for entry in data["entries"]
         if isinstance(entry, dict)
-        and _client_allows_credential(spec, entry.get("credential_id"))
+        and _client_allows_credential(
+            spec, entry.get("credential_id"), extra_entries
+        )
     ]
     return filtered
 
 
-def _prune_replay_store(store, spec, seen_before):
+def _prune_replay_store(store, spec, seen_before, extra_entries=None):
     """Prune a replay store, scoped to one client when restricted.
 
     An unrestricted spec (or no spec at all) prunes globally, the
@@ -682,12 +733,14 @@ def _prune_replay_store(store, spec, seen_before):
     own_ids = {
         entry["credential_id"]
         for entry in store.entries()
-        if _client_allows_credential(spec, entry["credential_id"])
+        if _client_allows_credential(
+            spec, entry["credential_id"], extra_entries
+        )
     }
     return store.prune(seen_before=seen_before, credential_ids=own_ids)
 
 
-def _check_state_auth(authorization, *, token=None, clients=None, method=None, path=None, credential_id=_CREDENTIAL_UNSPECIFIED):
+def _check_state_auth(authorization, *, token=None, clients=None, method=None, path=None, credential_id=_CREDENTIAL_UNSPECIFIED, extra_entries=None):
     """Check a presented Authorization header against token config.
 
     Returns (status, client_id): (None, client_id) when the request
@@ -703,7 +756,9 @@ def _check_state_auth(authorization, *, token=None, clients=None, method=None, p
     the per-credential check, which is what callers that cannot
     name a single credential (the service guards, the whole-store
     list endpoints) rely on; those paths enforce or filter
-    per-credential access themselves.
+    per-credential access themselves. ``extra_entries`` carries
+    the resolved client's registry registrations, which count
+    toward its set for this check.
     """
     if token is None and clients is None:
         return None, None
@@ -724,7 +779,9 @@ def _check_state_auth(authorization, *, token=None, clients=None, method=None, p
                 return 403, client_id
             if (
                 credential_id is not _CREDENTIAL_UNSPECIFIED
-                and not _client_allows_credential(spec, credential_id)
+                and not _client_allows_credential(
+                    spec, credential_id, extra_entries
+                )
             ):
                 return 403, client_id
             return None, client_id
@@ -738,6 +795,11 @@ def _request_credential_id(method, path, payload):
     no single credential and return None here.
     """
     payload = payload if isinstance(payload, dict) else {}
+    if isinstance(path, str) and path.startswith("/state/registry"):
+        # Registry calls name the credential entry being granted,
+        # not a credential the caller acts on; the registry
+        # administration rules check coverage themselves.
+        return None
     if method == "GET" and isinstance(path, str) and path.startswith(
         "/state/revocations/"
     ):
@@ -750,6 +812,277 @@ def _request_credential_id(method, path, payload):
         credential_id = payload.get("credential_id")
         return credential_id if isinstance(credential_id, str) else None
     return None
+
+
+CREDENTIAL_REGISTRY_VERSION = 1
+
+
+class CredentialRegistry:
+    """Runtime credential registrations held by a state backend.
+
+    A registration adds one credential entry (an exact credential
+    id or a prefix pattern, the same entry forms a client spec's
+    ``credential_ids`` accepts) to one named client's effective
+    credential set, without editing the backend configuration.
+    Each entry records the target ``client``, the ``credential_id``
+    entry granted, who registered it (``registered_by``), and when
+    (``registered_at``). Removing a registration takes only that
+    grant back; a credential the client holds through its
+    configuration is untouched, because the registry never owned
+    it.
+
+    Registering a (client, entry) pair that is already registered
+    is a harmless no-op that returns False and keeps the original
+    entry, the same idempotence rule the revocation list uses.
+    Loading validates strictly and raises ``ValueError`` on a bad
+    version, a duplicate pair, or a malformed entry, instead of
+    silently dropping registrations.
+    """
+
+    def __init__(self, entries=None):
+        self._entries = {}
+        if entries is not None:
+            for entry in entries:
+                parsed = self._parse_entry(entry)
+                key = (parsed["client"], parsed["credential_id"])
+                if key in self._entries:
+                    raise ValueError(
+                        "duplicate registry entry for client %r and "
+                        "credential %r" % key
+                    )
+                self._entries[key] = parsed
+
+    @staticmethod
+    def _parse_entry(entry):
+        if not isinstance(entry, dict):
+            raise ValueError("registry entry must be a dict")
+        if set(entry) != {
+            "client",
+            "credential_id",
+            "registered_by",
+            "registered_at",
+        }:
+            raise ValueError(
+                "registry entry must carry exactly client, "
+                "credential_id, registered_by, and registered_at"
+            )
+        client = entry.get("client")
+        if not isinstance(client, str) or not client:
+            raise ValueError("registry entry client must be a non-empty string")
+        credential_id = entry.get("credential_id")
+        if not _valid_credential_id_entry(credential_id):
+            raise ValueError(
+                "registry entry credential_id must be an exact "
+                "credential id or a prefix pattern ending in a "
+                "single *"
+            )
+        registered_by = entry.get("registered_by")
+        if registered_by is not None and (
+            not isinstance(registered_by, str) or not registered_by
+        ):
+            raise ValueError(
+                "registry entry registered_by must be a non-empty "
+                "string or None"
+            )
+        registered_at = entry.get("registered_at")
+        if registered_at is None:
+            normalized_at = datetime.now(timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+        else:
+            try:
+                normalized_at = _to_utc_iso(registered_at)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "registry entry has an invalid registered_at"
+                ) from exc
+        return {
+            "client": client,
+            "credential_id": credential_id,
+            "registered_by": registered_by,
+            "registered_at": normalized_at,
+        }
+
+    def register(self, client, credential_id, *, registered_by=None, registered_at=None):
+        """Register one credential entry for one client.
+
+        Returns True when the registration is new. Registering a
+        pair that already exists returns False and keeps the
+        original entry. Raises ``ValueError`` on a bad client
+        name, entry, registrar, or time.
+        """
+        parsed = self._parse_entry({
+            "client": client,
+            "credential_id": credential_id,
+            "registered_by": registered_by,
+            "registered_at": registered_at,
+        })
+        key = (parsed["client"], parsed["credential_id"])
+        if key in self._entries:
+            return False
+        self._entries[key] = parsed
+        return True
+
+    def unregister(self, client, credential_id):
+        """Remove one registration. Returns True when one was removed."""
+        if not isinstance(client, str) or not _valid_credential_id_entry(
+            credential_id
+        ):
+            return False
+        return self._entries.pop((client, credential_id), None) is not None
+
+    def get(self, client, credential_id):
+        """The registration entry for one pair, or None."""
+        if not isinstance(client, str) or not isinstance(credential_id, str):
+            return None
+        entry = self._entries.get((client, credential_id))
+        return dict(entry) if entry is not None else None
+
+    def entries(self):
+        """All registration entries, sorted by client then entry."""
+        return [
+            dict(self._entries[key]) for key in sorted(self._entries)
+        ]
+
+    def entries_for(self, client):
+        """The credential entries registered for one client."""
+        if not isinstance(client, str):
+            return frozenset()
+        return frozenset(
+            entry["credential_id"]
+            for (owner, _entry), entry in self._entries.items()
+            if owner == client
+        )
+
+    def __len__(self):
+        return len(self._entries)
+
+    def __contains__(self, pair):
+        return pair in self._entries
+
+    def to_dict(self):
+        return {
+            "version": CREDENTIAL_REGISTRY_VERSION,
+            "entries": self.entries(),
+        }
+
+    @classmethod
+    def from_dict(cls, data):
+        if not isinstance(data, dict):
+            raise ValueError("registry data must be a dict")
+        if set(data) != {"version", "entries"}:
+            raise ValueError(
+                "registry data must carry exactly version and entries"
+            )
+        version = data.get("version")
+        if version != CREDENTIAL_REGISTRY_VERSION or isinstance(version, bool):
+            raise ValueError("unsupported registry version: %r" % (version,))
+        entries = data.get("entries")
+        if not isinstance(entries, list):
+            raise ValueError("registry entries must be a list")
+        return cls(entries=entries)
+
+    def to_json(self):
+        return json.dumps(self.to_dict(), sort_keys=True)
+
+    @classmethod
+    def from_json(cls, text):
+        if not isinstance(text, str):
+            raise ValueError("registry JSON must be a string")
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise ValueError("registry JSON is not valid JSON") from exc
+        return cls.from_dict(data)
+
+
+def _entry_covers(holder_entry, entry):
+    """True when one held entry covers another credential entry.
+
+    An exact entry covers only itself. A prefix pattern covers
+    every exact id under its prefix, and also a narrower pattern
+    whose whole prefix sits under it, so a fleet administrator
+    holding ``cred-fleet-*`` can pass on ``cred-fleet-eu-*`` but
+    not ``cred-*`` (which no well-formed entry can express) or a
+    sibling prefix.
+    """
+    if not isinstance(holder_entry, str) or not isinstance(entry, str):
+        return False
+    if not holder_entry.endswith("*"):
+        return holder_entry == entry
+    prefix = holder_entry[:-1]
+    if entry.endswith("*"):
+        return entry[:-1].startswith(prefix)
+    return entry.startswith(prefix)
+
+
+def _spec_covers_entry(spec, entry, extra_entries=None):
+    """True when a client spec's effective set covers one entry.
+
+    An unrestricted spec covers every entry. A restricted spec
+    covers an entry when one of its configuration entries, or one
+    of its registry registrations, covers it.
+    """
+    allowed = spec.get("credential_ids") if isinstance(spec, dict) else None
+    if allowed is None:
+        return True
+    entries = list(allowed)
+    if extra_entries:
+        entries.extend(extra_entries)
+    return any(_entry_covers(holder, entry) for holder in entries)
+
+
+def _administer_registry(registry, clients, *, actor_id, actor_spec, actor_extra_entries, action, client, credential_id, registered_at=None):
+    """Apply one registry administration call for a state backend.
+
+    Shared by ``InProcessTransport`` and the demo service so both
+    backends enforce the same rules. Returns (status, payload):
+    (None, payload) on success, (403, detail) when the acting
+    client may not make this grant, and raises ``ValueError``
+    for a malformed call (an unknown target client, a bad entry),
+    which both backends surface as a 422.
+
+    The rules, beyond the broad read/write scope the callers have
+    already checked: the registry exists only in per-client mode,
+    the target must be a named client, no client may administer
+    its own set, and a credential-restricted acting client may
+    only pass on entries its own effective set covers.
+    """
+    if clients is None:
+        raise ValueError(
+            "the credential registry requires per-client state clients"
+        )
+    if not isinstance(client, str) or client not in clients:
+        raise ValueError("unknown state client: %r" % (client,))
+    if not _valid_credential_id_entry(credential_id):
+        raise ValueError(
+            "credential_id must be an exact credential id or a "
+            "prefix pattern ending in a single *"
+        )
+    if actor_id is None or actor_id == client:
+        return 403, "a state client cannot administer its own credential set"
+    if not _spec_covers_entry(actor_spec, credential_id, actor_extra_entries):
+        return (
+            403,
+            "state client may not register a credential outside "
+            "its own credential set",
+        )
+    if action == "register":
+        newly = registry.register(
+            client,
+            credential_id,
+            registered_by=actor_id,
+            registered_at=registered_at,
+        )
+        return None, {
+            "registered": newly,
+            "entry": registry.get(client, credential_id),
+        }
+    if action == "remove":
+        entry = registry.get(client, credential_id)
+        removed = registry.unregister(client, credential_id)
+        return None, {"removed": removed, "entry": entry if removed else None}
+    raise ValueError("unknown registry action: %r" % (action,))
 
 
 def _auth_headers(auth_token):
@@ -826,12 +1159,15 @@ class InProcessTransport:
     tests exercise.
     """
 
-    def __init__(self, revocations=None, replay_store=None, *, auth_token=None, auth_clients=None):
+    def __init__(self, revocations=None, replay_store=None, *, auth_token=None, auth_clients=None, registry=None):
         self.revocations = (
             revocations if revocations is not None else RevocationList()
         )
         self.replay_store = (
             replay_store if replay_store is not None else ReplayStore()
+        )
+        self.registry = (
+            registry if registry is not None else CredentialRegistry()
         )
         self._auth_token = _validate_auth_token(auth_token)
         self._auth_clients = _validate_state_clients(auth_clients, argument="auth_clients")
@@ -839,11 +1175,18 @@ class InProcessTransport:
             raise ValueError("auth_token and auth_clients cannot be combined")
 
     def __call__(self, method, path, payload, headers=None):
+        client_id = None
         client_spec = None
+        extra_entries = None
         if self._auth_token is not None or self._auth_clients is not None:
             presented = headers.get("Authorization") if isinstance(
                 headers, dict
             ) else None
+            if self._auth_clients is not None:
+                found = _client_spec_for_token(self._auth_clients, presented)
+                if found:
+                    client_id, client_spec = found
+                    extra_entries = self.registry.entries_for(client_id)
             credential_id = _request_credential_id(method, path, payload)
             status, _client = _check_state_auth(
                 presented, token=self._auth_token,
@@ -853,19 +1196,41 @@ class InProcessTransport:
                     if credential_id is not None
                     else _CREDENTIAL_UNSPECIFIED
                 ),
+                extra_entries=extra_entries,
             )
             if status == 401:
                 return 401, {"detail": "state backend requires authentication"}
             if status == 403:
                 return 403, {"detail": "state client lacks the required scope"}
-            if self._auth_clients is not None:
-                found = _client_spec_for_token(self._auth_clients, presented)
-                client_spec = found[1] if found else None
         payload = payload or {}
         try:
+            if method == "GET" and path == "/state/registry":
+                return 200, self.registry.to_dict()
+            if method == "POST" and path in (
+                "/state/registry",
+                "/state/registry/remove",
+            ):
+                status, result = _administer_registry(
+                    self.registry,
+                    self._auth_clients,
+                    actor_id=client_id,
+                    actor_spec=client_spec,
+                    actor_extra_entries=extra_entries,
+                    action=(
+                        "register"
+                        if path == "/state/registry"
+                        else "remove"
+                    ),
+                    client=payload.get("client"),
+                    credential_id=payload.get("credential_id"),
+                    registered_at=payload.get("registered_at"),
+                )
+                if status == 403:
+                    return 403, {"detail": result}
+                return 200, result
             if method == "GET" and path == "/state/revocations":
                 return 200, _filter_state_entries(
-                    self.revocations.to_dict(), client_spec
+                    self.revocations.to_dict(), client_spec, extra_entries
                 )
             if method == "GET" and path.startswith("/state/revocations/"):
                 credential_id = urllib.parse.unquote(
@@ -885,7 +1250,7 @@ class InProcessTransport:
                 }
             if method == "GET" and path == "/state/replay":
                 return 200, _filter_state_entries(
-                    self.replay_store.to_dict(), client_spec
+                    self.replay_store.to_dict(), client_spec, extra_entries
                 )
             if method == "POST" and path == "/state/replay/check-and-record":
                 is_new = self.replay_store.check_and_record(
@@ -905,6 +1270,7 @@ class InProcessTransport:
                     self.replay_store,
                     client_spec,
                     payload.get("seen_before"),
+                    extra_entries,
                 )
                 return 200, {"pruned": pruned}
         except ValueError as exc:
@@ -1155,6 +1521,104 @@ class RemoteReplayStore(_RemoteBase, ReplayStore):
         if not isinstance(pruned, int) or isinstance(pruned, bool) or pruned < 0:
             raise RemoteStateError("backend prune answer carries no count")
         return pruned
+
+    def to_dict(self):
+        return self._fetch().to_dict()
+
+    def to_json(self):
+        return self._fetch().to_json()
+
+
+class RemoteCredentialRegistry(_RemoteBase):
+    """A ``CredentialRegistry`` whose registrations live on a backend.
+
+    The client side of the registry contract: ``register`` and
+    ``unregister`` administer one named client's credential set on
+    the shared backend, and ``entries`` reads the whole registry
+    back through the backend's own strict validation. Nothing is
+    cached, so a registration made by an administrator on another
+    machine is in force on the very next state call here. The
+    backend enforces the administration rules (broad scopes only,
+    no self-registration, a restricted administrator passes on
+    only what it holds); a refusal is a 403 and raises
+    ``RemoteStateError``, and a malformed call is a 422 and raises
+    ``ValueError``, matching the remote stores.
+    """
+
+    def __init__(
+        self, base_url=None, *, transport=None, timeout=5.0, auth_token=None
+    ):
+        self._auth_token = _validate_auth_token(auth_token)
+        self._transport = _resolve_transport(
+            base_url, transport, timeout, self._auth_token
+        )
+        # Fail fast at construction when the backend cannot serve
+        # the contract, rather than at the first real call.
+        self._fetch()
+
+    def _fetch(self):
+        data = self._request("GET", "/state/registry")
+        return CredentialRegistry.from_dict(data)
+
+    def register(self, client, credential_id, *, registered_at=None):
+        """Register one credential entry for one client.
+
+        Returns True when the registration is new. Arguments are
+        validated locally first, through the registry's own rules,
+        so a bad client name, entry, or time raises ``ValueError``
+        without a round trip.
+        """
+        probe = CredentialRegistry()
+        probe.register(
+            client, credential_id, registered_at=registered_at
+        )
+        normalized_at = probe.entries()[0]["registered_at"]
+        parsed = self._request(
+            "POST",
+            "/state/registry",
+            {
+                "client": client,
+                "credential_id": credential_id,
+                "registered_at": normalized_at,
+            },
+        )
+        if not isinstance(parsed.get("registered"), bool):
+            raise RemoteStateError(
+                "backend register answer carries no boolean"
+            )
+        entry = parsed.get("entry")
+        if entry is not None:
+            CredentialRegistry(entries=[entry])
+        return parsed["registered"]
+
+    def unregister(self, client, credential_id):
+        """Remove one registration. Returns True when one was removed."""
+        if not isinstance(client, str) or not client:
+            raise ValueError("client must be a non-empty string")
+        if not _valid_credential_id_entry(credential_id):
+            raise ValueError(
+                "credential_id must be an exact credential id or a "
+                "prefix pattern ending in a single *"
+            )
+        parsed = self._request(
+            "POST",
+            "/state/registry/remove",
+            {"client": client, "credential_id": credential_id},
+        )
+        if not isinstance(parsed.get("removed"), bool):
+            raise RemoteStateError(
+                "backend unregister answer carries no boolean"
+            )
+        return parsed["removed"]
+
+    def entries(self):
+        return self._fetch().entries()
+
+    def entries_for(self, client):
+        return self._fetch().entries_for(client)
+
+    def __len__(self):
+        return len(self._fetch())
 
     def to_dict(self):
         return self._fetch().to_dict()

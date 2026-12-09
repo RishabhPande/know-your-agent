@@ -38,8 +38,9 @@ identity: scoped, session-limited, and revocable.
   shipped 2026-11-29, per-credential state scopes shipped
   2026-12-01, credential patterns and expiring state clients
   shipped 2026-12-03, token rotation shipped 2026-12-05,
-  scoped prune shipped 2026-12-06, and multiple previous
-  tokens shipped 2026-12-07 (see below). No candidate is
+  scoped prune shipped 2026-12-06, multiple previous
+  tokens shipped 2026-12-07, and the credential registry
+  shipped 2026-12-09 (see below). No candidate is
   committed for the next loop yet.
 
 ## Shipped since v0.1
@@ -324,6 +325,32 @@ identity: scoped, session-limited, and revocable.
   each grace check is a wall-clock check on the backend, so
   machines still need roughly agreeing clocks; and a token
   still encrypts nothing).
+- Credential registry (DONE 2026-12-09: a CredentialRegistry
+  held by the state backend (InProcessTransport and the demo
+  service alike) carries runtime registrations, each adding one
+  credential entry (an exact id or a prefix pattern, validated
+  like configuration entries) to one named client's effective
+  set, with strict JSON persistence on the store itself; the
+  effective set, configuration plus registrations, is what the
+  per-credential checks, the filtered list views, and the
+  scoped prune all consult, on both backends; registrations are
+  keyed by client name, so they survive token rotations;
+  GET /state/registry lists and POST /state/registry and
+  POST /state/registry/remove administer, needing the broad
+  read and write scopes respectively, never a per-store scope;
+  no client may administer its own set, and a
+  credential-restricted administrator may only register entries
+  its own effective set covers (a pattern covers the exact ids
+  and narrower patterns under it); the target must be a named
+  client, so in the open and shared-token modes a registration
+  is a 422; RemoteCredentialRegistry is the client side, with
+  local validation and the remote stores' fail-closed errors;
+  demo step 28; 23 new tests in
+  tests/test_state_credential_registry.py, 522 total green.
+  Honest limits: the registry lives in the backend's memory, so
+  a backend restart forgets every registration while
+  configuration sets survive; patterns are still prefix-only;
+  and a token still encrypts nothing).
 
 ## Design rules
 - No real money, no real credentials, no vendor lock-in. Pure Python, minimal deps
@@ -494,6 +521,16 @@ identity: scoped, session-limited, and revocable.
     the client's scopes, credential restriction, scoped prune,
     and expires_at applying to every entry; demo step 27; 29
     new tests, 499 total green).
+25. Credential registry (DONE 2026-12-09: a CredentialRegistry
+    on the state backend holds runtime registrations that widen
+    a named client's effective credential set beyond its
+    configuration; the effective set drives the per-credential
+    checks, filtered list views, and scoped prune on the
+    backend and the service; administration needs the broad
+    scopes, forbids self-registration, and lets a restricted
+    administrator pass on only what its own set covers;
+    RemoteCredentialRegistry on the client side; demo step 28;
+    23 new tests, 522 total green).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)

@@ -1,4 +1,4 @@
-"""Know Your Agent: the public API surface (v0.1 + delegation + revocation + audit + benchmark + agentrisk + corpus + evaluation + replay protection + shared and remote state)."""
+"""Know Your Agent: the public API surface (v0.1 + delegation + revocation + audit + benchmark + agentrisk + corpus + evaluation + replay protection + shared and remote state + credential registry)."""
 
 from .agentrisk import (
     AGENTRISK_DATASET_URL,
@@ -88,9 +88,12 @@ from .replay import (
     ReplayStore,
 )
 from .remote import (
+    CREDENTIAL_REGISTRY_VERSION,
     REMOTE_STATE_VERSION,
     STATE_SCOPES,
+    CredentialRegistry,
     InProcessTransport,
+    RemoteCredentialRegistry,
     RemoteReplayStore,
     RemoteRevocationList,
     RemoteStateError,
@@ -109,6 +112,8 @@ __all__ = [
     "BENCHMARK_VERSION",
     "CLASS_LABELS",
     "CORPUS_VERSION",
+    "CREDENTIAL_REGISTRY_VERSION",
+    "CredentialRegistry",
     "DEFAULT_COUNTS",
     "DEFAULT_SEED",
     "EVALUATION_VERSION",
@@ -117,6 +122,7 @@ __all__ = [
     "InProcessTransport",
     "REMOTE_STATE_VERSION",
     "STATE_SCOPES",
+    "RemoteCredentialRegistry",
     "RemoteReplayStore",
     "RemoteRevocationList",
     "RemoteStateError",

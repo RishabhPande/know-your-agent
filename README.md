@@ -76,6 +76,10 @@ Scope: up to $50 in electronics. Session: 1 hour.
 26. Scoped prune (other client's entry survives): ACCEPTED (kept)
 27. Multiple previous tokens (middle token, in grace): revocation read back: REJECTED (revoked)
 27. Multiple previous tokens (oldest token, grace over): REJECTED (expired)
+28. Credential registry (before registration): REJECTED (forbidden)
+28. Credential registry (admin registers cred-reg-2): ACCEPTED (registered)
+28. Credential registry (after registration): revocation read back: REJECTED (revoked)
+28. Credential registry (after removal): REJECTED (forbidden)
 ```
 
 Run the tests with:
@@ -500,7 +504,9 @@ replay_protection=True)` catches all 1,950 attacks, against 1,850
 without protection, and changes no other verdict. In the demo
 service, `POST /checkout` and `POST /checkout-chain` accept an
 optional `presentation_id`, and `POST /evaluate` accepts
-`replay_protection`.
+`replay_protection`. The `/state/registry` endpoints list,
+register, and remove credential registrations for named state
+clients (see Remote shared state above).
 
 A shared store serializes its check-and-record operation across threads
 in one process, so simultaneous repeats have only one winner.
@@ -691,12 +697,36 @@ too, not only behind the backends. The demo's step 26 prunes
 with a fleet token and shows the other client's entry
 surviving the same cutoff.
 
+The credential registry takes the per-credential set out of the
+backend configuration. A backend also holds a
+`CredentialRegistry`: runtime registrations, made through
+`POST /state/registry` (or `RemoteCredentialRegistry` on the
+client side), that add one credential entry, an exact id or a
+prefix pattern, to one named client's effective set, and
+removals that take a registration back. The effective set is the
+configuration set plus the client's registrations, everywhere
+the set is used: the per-credential checks, the filtered list
+views, and the scoped prune, so a credential minted today can
+be handed to the machine that owns it today instead of waiting
+for a configuration edit and a restart. Registrations are keyed
+by client name, so they survive that client's token rotations.
+Administration is narrow on purpose: listing needs the broad
+`read` scope and registering or removing needs the broad
+`write` scope, no client may administer its own set, and a
+credential-restricted administrator may only pass on entries
+its own effective set already covers, so it can delegate part
+of what it holds but never mint access it does not have. The
+target must be a named client, so the registry exists only in
+per-client mode. The demo's step 28 registers a credential for
+a restricted machine, shows it revoking under the grant, then
+removes the registration and shows the machine forbidden again.
+
 Three honest limits remain. A token encrypts nothing, so tokens
-belong on a TLS-protected or trusted network. The credential set
-is still a static configuration list, not a registry: a pattern
-covers new ids under its prefix, but a credential minted under
-a prefix no client holds still extends nobody's set until the
-backend configuration is updated, and patterns are prefix-only,
+belong on a TLS-protected or trusted network. The registry
+lives in the backend's memory, like the service's revocation
+and replay state in the demo, so a backend restart forgets
+every registration while configuration sets survive because
+they are configuration, and patterns are still prefix-only,
 with no suffix or interior matching. And the tokens cover
 only the state contract: the service's other endpoints, like
 `/revoke`, stay unauthenticated, because they are a local demo
@@ -891,7 +921,12 @@ previous tokens shipped 2026-12-07: a client spec may carry
 `previous_tokens`, a list of token entries each with its own
 grace deadline, merged with the singular pair, so a second
 rotation no longer stops the first previous token at once;
-demo step 27. The next loop has no committed candidate yet.
+demo step 27. The credential registry shipped 2026-12-09:
+runtime registrations on the state backend widen a named
+client's effective credential set beyond its configuration,
+administered under the broad scopes with no self-registration
+and a restricted administrator passing on only what it holds;
+demo step 28. The next loop has no committed candidate yet.
 Production
 authentication and merchant integration remain outside this
 demo's guarantees.

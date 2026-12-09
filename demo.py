@@ -874,6 +874,73 @@ def main():
             "over): REJECTED (expired)"
         )
 
+    # Credential registry: a client's credential set used to live
+    # only in the backend configuration, so a newly minted
+    # credential waited for a configuration edit. The registry
+    # machine is configured for cred-reg-1 only, so it cannot act
+    # on cred-reg-2. The admin machine (unrestricted, broad
+    # scopes) registers cred-reg-2 for it at runtime, and the
+    # machine can then revoke it and read the revocation back.
+    # The admin removes the registration, and the machine is
+    # back to its configured set alone.
+    from kya import RemoteCredentialRegistry
+
+    registry_clients = {
+        "registry-admin": {
+            "token": "registry-admin-token",
+            "scopes": ["read", "write"],
+        },
+        "registry-machine": {
+            "token": "registry-machine-token",
+            "scopes": ["read", "write"],
+            "credential_ids": ["cred-reg-1"],
+        },
+    }
+    registry_backend = InProcessTransport(auth_clients=registry_clients)
+    machine_store = RemoteRevocationList(
+        transport=registry_backend, auth_token="registry-machine-token"
+    )
+    try:
+        machine_store.revoke("cred-reg-2", reason="reported stolen")
+        print(
+            "28. Credential registry (before registration): "
+            "ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "28. Credential registry (before registration): "
+            "REJECTED (forbidden)"
+        )
+    registry = RemoteCredentialRegistry(
+        transport=registry_backend, auth_token="registry-admin-token"
+    )
+    registered = registry.register("registry-machine", "cred-reg-2")
+    print(
+        "28. Credential registry (admin registers cred-reg-2): %s"
+        % ("ACCEPTED (registered)" if registered else "REJECTED (duplicate)")
+    )
+    machine_store.revoke("cred-reg-2", reason="reported stolen")
+    print(
+        "28. Credential registry (after registration): revocation "
+        "read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if machine_store.is_revoked("cred-reg-2")
+            else "ACCEPTED (ok)"
+        )
+    )
+    registry.unregister("registry-machine", "cred-reg-2")
+    try:
+        machine_store.is_revoked("cred-reg-2")
+        print(
+            "28. Credential registry (after removal): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "28. Credential registry (after removal): "
+            "REJECTED (forbidden)"
+        )
+
 
 if __name__ == "__main__":
     main()

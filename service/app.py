@@ -42,6 +42,16 @@ Endpoints:
   own store): an unknown token is a 401, a known client without
   the needed scope is a 403, and revoking one client's token
   leaves the others working.
+- ``GET /state/registry``, ``POST /state/registry``,
+  ``POST /state/registry/remove``: the credential registry the
+  backend holds alongside the two stores. A registration adds one
+  credential entry to one named client's effective credential
+  set at runtime, so a newly minted credential no longer waits
+  for a configuration edit. Listing needs the broad ``read``
+  scope and administering needs the broad ``write`` scope; no
+  client may administer its own set, and a credential-restricted
+  administrator may only pass on entries its own effective set
+  covers. The registry exists only in per-client mode.
 - ``POST /benchmark``: score a fraud model against KYA-labeled records
   (``{"records": [...], "threshold": 0.5}``), returning the confusion
   matrix, precision, recall, F1, accuracy, and AUC. A malformed record
@@ -101,6 +111,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from kya.remote import (
+    _administer_registry,
     _check_state_auth,
     _client_allows_credential,
     _client_spec_for_token,
@@ -110,6 +121,7 @@ from kya.remote import (
 )
 
 from kya import (
+    CredentialRegistry,
     FileReplayStore,
     FileRevocationList,
     ReplayStore,
@@ -191,6 +203,17 @@ class StateLookupRequest(BaseModel):
 
 class StatePruneRequest(BaseModel):
     seen_before: str
+
+
+class StateRegistryRequest(BaseModel):
+    client: str
+    credential_id: str
+    registered_at: str | None = None
+
+
+class StateRegistryRemoveRequest(BaseModel):
+    client: str
+    credential_id: str
 
 
 class EvaluateRequest(BaseModel):
@@ -333,6 +356,14 @@ def create_app(
             previous tokens. Cannot be combined with
             ``state_token``.
 
+    The app also holds a ``CredentialRegistry`` (``app.state.registry``):
+    runtime registrations that widen a named client's effective
+    credential set beyond its configured ``credential_ids``, served
+    at the ``/state/registry`` endpoints and applied to every
+    per-credential check, filtered list view, and scoped prune
+    this app performs. It starts empty, so an app whose clients
+    are never registered for behaves exactly as before.
+
     Returns a FastAPI app. The app holds no private key material.
     """
     if revocations is not None and revocations_path is not None:
@@ -366,6 +397,7 @@ def create_app(
     )
     app.state.state_token = state_token
     app.state.state_clients = state_clients
+    app.state.registry = CredentialRegistry()
 
     def _require_state_scope(store, scope):
         def guard(authorization: str | None = Header(default=None)):
@@ -391,6 +423,12 @@ def create_app(
             if store == "revocations":
                 method = "GET" if scope == "read" else "POST"
                 path = "/state/revocations"
+            elif store == "registry":
+                # The registry is not a store, so its synthetic path
+                # maps to no per-store scope: only the broad scopes
+                # satisfy it, which is the administration rule.
+                method = "GET" if scope == "read" else "POST"
+                path = "/state/registry"
             else:
                 method = "GET" if scope == "read" else "POST"
                 path = "/state/replay/lookup" if scope == "read" else "/state/replay/check-and-record"
@@ -415,17 +453,34 @@ def create_app(
         found = _client_spec_for_token(app.state.state_clients, authorization)
         return found[1] if found else None
 
+    def _state_client_identity(authorization):
+        """(client_id, spec, registry entries) for a presented token.
+
+        The registry entries are the registrations held for the
+        resolved client, so every per-credential decision this app
+        makes sees the client's effective set: its configuration
+        entries plus its registrations. In the shared-token and
+        open modes there is no named client, so all three come
+        back empty.
+        """
+        found = _client_spec_for_token(app.state.state_clients, authorization)
+        if not found:
+            return None, None, None
+        client_id, spec = found
+        return client_id, spec, app.state.registry.entries_for(client_id)
+
     def _require_credential_access(authorization, credential_id):
         """403 when a credential-restricted client names another id.
 
         The scope guard has already authenticated the caller and
         checked its store scope; this is the per-credential layer.
         Unrestricted clients and the shared-token and open modes
-        pass unchanged.
+        pass unchanged. A credential the client holds through a
+        registry registration passes like a configured one.
         """
-        spec = _state_client_spec(authorization)
+        _client_id, spec, extra = _state_client_identity(authorization)
         if spec is not None and not _client_allows_credential(
-            spec, credential_id
+            spec, credential_id, extra
         ):
             raise HTTPException(
                 status_code=403,
@@ -439,18 +494,53 @@ def create_app(
         prunes globally, as prune has always worked. A
         credential-restricted client prunes only its own entries:
         ``_prune_replay_store`` resolves its ids and patterns
-        against the store and drops nothing outside them.
+        against the store and drops nothing outside them. Its
+        registry registrations count toward its own entries.
         """
+        _client_id, spec, extra = _state_client_identity(authorization)
         return _prune_replay_store(
             app.state.replay_store,
-            _state_client_spec(authorization),
+            spec,
             seen_before,
+            extra,
         )
+
+    def _administer_registry_for(authorization, action, client, credential_id, registered_at=None):
+        """Run one registry administration call for this app.
+
+        The scope guard has already authenticated the caller and
+        checked its broad scope; ``_administer_registry`` applies
+        the administration rules shared with the in-process
+        backend. A forbidden call is a 403 and a malformed one a
+        422, and neither changes the registry.
+        """
+        actor_id, actor_spec, actor_extra = _state_client_identity(
+            authorization
+        )
+        try:
+            status, result = _administer_registry(
+                app.state.registry,
+                app.state.state_clients,
+                actor_id=actor_id,
+                actor_spec=actor_spec,
+                actor_extra_entries=actor_extra,
+                action=action,
+                client=client,
+                credential_id=credential_id,
+                registered_at=registered_at,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if status == 403:
+            raise HTTPException(status_code=403, detail=result)
+        return result
 
     state_rev_read = [Depends(_require_state_scope("revocations", "read"))]
     state_rev_write = [Depends(_require_state_scope("revocations", "write"))]
     state_replay_read = [Depends(_require_state_scope("replay", "read"))]
     state_replay_write = [Depends(_require_state_scope("replay", "write"))]
+    state_registry_read = [Depends(_require_state_scope("registry", "read"))]
+    state_registry_write = [Depends(_require_state_scope("registry", "write"))]
 
     @app.get("/health")
     def health():
@@ -582,8 +672,9 @@ def create_app(
 
     @app.get("/state/revocations", dependencies=state_rev_read)
     def state_revocations(authorization: str | None = Header(default=None)):
+        _client_id, spec, extra = _state_client_identity(authorization)
         return _filter_state_entries(
-            app.state.revocations.to_dict(), _state_client_spec(authorization)
+            app.state.revocations.to_dict(), spec, extra
         )
 
     @app.get("/state/revocations/{credential_id}", dependencies=state_rev_read)
@@ -615,8 +706,9 @@ def create_app(
 
     @app.get("/state/replay", dependencies=state_replay_read)
     def state_replay(authorization: str | None = Header(default=None)):
+        _client_id, spec, extra = _state_client_identity(authorization)
         return _filter_state_entries(
-            app.state.replay_store.to_dict(), _state_client_spec(authorization)
+            app.state.replay_store.to_dict(), spec, extra
         )
 
     @app.post("/state/replay/check-and-record", dependencies=state_replay_write)
@@ -657,6 +749,35 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"pruned": pruned}
+
+    @app.get("/state/registry", dependencies=state_registry_read)
+    def state_registry():
+        return app.state.registry.to_dict()
+
+    @app.post("/state/registry", dependencies=state_registry_write)
+    def state_registry_register(
+        request: StateRegistryRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        return _administer_registry_for(
+            authorization,
+            "register",
+            request.client,
+            request.credential_id,
+            registered_at=request.registered_at,
+        )
+
+    @app.post("/state/registry/remove", dependencies=state_registry_write)
+    def state_registry_remove(
+        request: StateRegistryRemoveRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        return _administer_registry_for(
+            authorization,
+            "remove",
+            request.client,
+            request.credential_id,
+        )
 
     @app.get("/audit")
     def audit_entries():
