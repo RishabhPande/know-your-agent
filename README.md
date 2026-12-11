@@ -83,6 +83,9 @@ Scope: up to $50 in electronics. Session: 1 hour.
 29. Persistent registry (admin registers cred-persist-2): ACCEPTED (registered)
 29. Persistent registry (after restart, registration kept): revocation read back: REJECTED (revoked)
 29. Persistent registry (in-memory registry, after restart): REJECTED (forbidden)
+30. Expiring registry (expired registration): REJECTED (forbidden)
+30. Expiring registry (live registration): revocation read back: REJECTED (revoked)
+30. Expiring registry (prune expired): ACCEPTED (pruned)
 ```
 
 Run the tests with:
@@ -750,7 +753,22 @@ assert same_registry.entries() == registry.entries()
 The demo's step 29 registers a credential on a file-backed
 backend, rebuilds the backend over the same file, and shows
 the machine still acting under the grant, then shows a rebuilt
-in-memory backend forgetting its registration instead. Two
+in-memory backend forgetting its registration instead.
+
+A registration can now expire. `register` takes an optional
+`expires_at`, which must fall after the registration time, and
+once it passes the registration stops widening the client's
+effective set everywhere the set is used, on the registry
+itself, on both backends, and on the file-backed registry,
+even though the entry stays listed until it is removed.
+`prune_expired` drops the expired entries and reports how
+many it dropped, through `POST /state/registry/prune-expired`
+on both backends as well. A registration with no `expires_at`
+never expires, and entries written before expiry existed load
+unchanged. The demo's step 30 registers a credential inside a
+window that closed in January 2000 and shows the machine
+forbidden on it, registers one inside a window that runs to
+2999 and shows it working, then prunes the expired entry. Two
 honest limits remain for the registry itself: the file lock is
 an advisory lock on one machine's filesystem, so backend
 processes on different machines still need one backend process
@@ -968,6 +986,11 @@ shared JSON file under the file stores' locking and atomic
 write rules, and both backends build one from a
 `registry_path`, so runtime registrations survive a backend
 restart instead of living only in its memory; demo step 29.
+Expiring registry registrations shipped 2026-12-11: a
+registration may carry an `expires_at`, after which it stops
+widening the client's effective set, with `prune_expired` on
+the registry, both backends, and the file-backed registry to
+drop expired entries; demo step 30.
 The next loop has no committed candidate yet.
 Production
 authentication and merchant integration remain outside this

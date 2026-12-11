@@ -840,6 +840,14 @@ class CredentialRegistry:
     Loading validates strictly and raises ``ValueError`` on a bad
     version, a duplicate pair, or a malformed entry, instead of
     silently dropping registrations.
+
+    A registration may also carry ``expires_at``: after that time
+    it stops widening the client's effective set, so
+    ``entries_for`` no longer returns it, even though the entry
+    itself stays listed until ``prune_expired`` drops it or it is
+    unregistered. A registration with no ``expires_at`` never
+    expires. Entries written before expiry existed, with no
+    ``expires_at`` key at all, load as never expiring.
     """
 
     def __init__(self, entries=None):
@@ -859,15 +867,22 @@ class CredentialRegistry:
     def _parse_entry(entry):
         if not isinstance(entry, dict):
             raise ValueError("registry entry must be a dict")
-        if set(entry) != {
+        if not {
             "client",
             "credential_id",
             "registered_by",
             "registered_at",
+        } <= set(entry) <= {
+            "client",
+            "credential_id",
+            "registered_by",
+            "registered_at",
+            "expires_at",
         }:
             raise ValueError(
-                "registry entry must carry exactly client, "
-                "credential_id, registered_by, and registered_at"
+                "registry entry must carry client, credential_id, "
+                "registered_by, and registered_at, with an optional "
+                "expires_at and nothing else"
             )
         client = entry.get("client")
         if not isinstance(client, str) or not client:
@@ -899,26 +914,58 @@ class CredentialRegistry:
                 raise ValueError(
                     "registry entry has an invalid registered_at"
                 ) from exc
-        return {
+        expires_at = entry.get("expires_at")
+        if expires_at is None:
+            normalized_expiry = None
+        else:
+            try:
+                normalized_expiry = _to_utc_iso(expires_at)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "registry entry has an invalid expires_at"
+                ) from exc
+            if _parse_iso(normalized_expiry) <= _parse_iso(normalized_at):
+                raise ValueError(
+                    "registry entry expires_at must be after "
+                    "registered_at"
+                )
+        parsed_entry = {
             "client": client,
             "credential_id": credential_id,
             "registered_by": registered_by,
             "registered_at": normalized_at,
         }
+        if normalized_expiry is not None:
+            parsed_entry["expires_at"] = normalized_expiry
+        return parsed_entry
 
-    def register(self, client, credential_id, *, registered_by=None, registered_at=None):
+    @staticmethod
+    def _entry_expired(entry, now=None):
+        expires_at = entry.get("expires_at") if isinstance(entry, dict) else None
+        if expires_at is None:
+            return False
+        check_time = now if now is not None else datetime.now(timezone.utc)
+        if check_time.tzinfo is None:
+            check_time = check_time.replace(tzinfo=timezone.utc)
+        check_time = check_time.astimezone(timezone.utc)
+        return check_time > _parse_iso(expires_at)
+
+    def register(self, client, credential_id, *, registered_by=None, registered_at=None, expires_at=None):
         """Register one credential entry for one client.
 
         Returns True when the registration is new. Registering a
         pair that already exists returns False and keeps the
         original entry. Raises ``ValueError`` on a bad client
-        name, entry, registrar, or time.
+        name, entry, registrar, or time. ``expires_at``, when
+        given, must be after ``registered_at`` (or after now when
+        no ``registered_at`` is given).
         """
         parsed = self._parse_entry({
             "client": client,
             "credential_id": credential_id,
             "registered_by": registered_by,
             "registered_at": registered_at,
+            "expires_at": expires_at,
         })
         key = (parsed["client"], parsed["credential_id"])
         if key in self._entries:
@@ -947,15 +994,31 @@ class CredentialRegistry:
             dict(self._entries[key]) for key in sorted(self._entries)
         ]
 
-    def entries_for(self, client):
-        """The credential entries registered for one client."""
+    def entries_for(self, client, now=None):
+        """The live credential entries registered for one client.
+
+        Expired registrations are left out: an expired grant no
+        longer widens the client's effective set, even before it
+        is pruned. ``now`` exists for tests and audits that need
+        to ask about a specific moment.
+        """
         if not isinstance(client, str):
             return frozenset()
         return frozenset(
             entry["credential_id"]
             for (owner, _entry), entry in self._entries.items()
-            if owner == client
+            if owner == client and not self._entry_expired(entry, now)
         )
+
+    def prune_expired(self, now=None):
+        """Drop every expired registration. Returns the count dropped."""
+        doomed = [
+            key for key, entry in self._entries.items()
+            if self._entry_expired(entry, now)
+        ]
+        for key in doomed:
+            del self._entries[key]
+        return len(doomed)
 
     def __len__(self):
         return len(self._entries)
@@ -1035,7 +1098,7 @@ def _spec_covers_entry(spec, entry, extra_entries=None):
     return any(_entry_covers(holder, entry) for holder in entries)
 
 
-def _administer_registry(registry, clients, *, actor_id, actor_spec, actor_extra_entries, action, client, credential_id, registered_at=None):
+def _administer_registry(registry, clients, *, actor_id, actor_spec, actor_extra_entries, action, client, credential_id, registered_at=None, expires_at=None):
     """Apply one registry administration call for a state backend.
 
     Shared by ``InProcessTransport`` and the demo service so both
@@ -1076,6 +1139,7 @@ def _administer_registry(registry, clients, *, actor_id, actor_spec, actor_extra
             credential_id,
             registered_by=actor_id,
             registered_at=registered_at,
+            expires_at=expires_at,
         )
         return None, {
             "registered": newly,
@@ -1219,6 +1283,8 @@ class InProcessTransport:
         try:
             if method == "GET" and path == "/state/registry":
                 return 200, self.registry.to_dict()
+            if method == "POST" and path == "/state/registry/prune-expired":
+                return 200, {"pruned": self.registry.prune_expired()}
             if method == "POST" and path in (
                 "/state/registry",
                 "/state/registry/remove",
@@ -1237,6 +1303,7 @@ class InProcessTransport:
                     client=payload.get("client"),
                     credential_id=payload.get("credential_id"),
                     registered_at=payload.get("registered_at"),
+                    expires_at=payload.get("expires_at"),
                 )
                 if status == 403:
                     return 403, {"detail": result}
@@ -1573,27 +1640,33 @@ class RemoteCredentialRegistry(_RemoteBase):
         data = self._request("GET", "/state/registry")
         return CredentialRegistry.from_dict(data)
 
-    def register(self, client, credential_id, *, registered_at=None):
+    def register(self, client, credential_id, *, registered_at=None, expires_at=None):
         """Register one credential entry for one client.
 
         Returns True when the registration is new. Arguments are
         validated locally first, through the registry's own rules,
         so a bad client name, entry, or time raises ``ValueError``
-        without a round trip.
+        without a round trip. ``expires_at`` is sent in its
+        normalized form, like ``registered_at``.
         """
         probe = CredentialRegistry()
         probe.register(
-            client, credential_id, registered_at=registered_at
+            client, credential_id, registered_at=registered_at,
+            expires_at=expires_at,
         )
-        normalized_at = probe.entries()[0]["registered_at"]
+        probe_entry = probe.entries()[0]
+        normalized_at = probe_entry["registered_at"]
+        payload = {
+            "client": client,
+            "credential_id": credential_id,
+            "registered_at": normalized_at,
+        }
+        if probe_entry.get("expires_at") is not None:
+            payload["expires_at"] = probe_entry["expires_at"]
         parsed = self._request(
             "POST",
             "/state/registry",
-            {
-                "client": client,
-                "credential_id": credential_id,
-                "registered_at": normalized_at,
-            },
+            payload,
         )
         if not isinstance(parsed.get("registered"), bool):
             raise RemoteStateError(
@@ -1623,6 +1696,16 @@ class RemoteCredentialRegistry(_RemoteBase):
                 "backend unregister answer carries no boolean"
             )
         return parsed["removed"]
+
+    def prune_expired(self):
+        """Drop expired registrations on the backend. Returns the count."""
+        parsed = self._request("POST", "/state/registry/prune-expired", {})
+        pruned = parsed.get("pruned")
+        if not isinstance(pruned, int) or isinstance(pruned, bool):
+            raise RemoteStateError(
+                "backend prune answer carries no count"
+            )
+        return pruned
 
     def entries(self):
         return self._fetch().entries()

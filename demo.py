@@ -1025,5 +1025,58 @@ def main():
         )
 
 
+    # Expiring credential registry: a registration above never
+    # expires, so a grant made for a short job stays in force
+    # until somebody remembers to remove it. A registration can
+    # now carry an expires_at instead. The admin registers
+    # cred-exp-2 with a window that closed in January 2000, so
+    # the machine is forbidden on it at once, and cred-exp-3
+    # with a window that runs to 2999, so the machine can use
+    # it. Pruning then drops the expired entry and keeps the
+    # live one.
+    exp_backend = InProcessTransport(auth_clients=registry_clients)
+    exp_registry = RemoteCredentialRegistry(
+        transport=exp_backend, auth_token="registry-admin-token"
+    )
+    exp_store = RemoteRevocationList(
+        transport=exp_backend, auth_token="registry-machine-token"
+    )
+    exp_registry.register(
+        "registry-machine", "cred-exp-2",
+        registered_at="2000-01-01T00:00:00Z",
+        expires_at="2000-01-02T00:00:00Z",
+    )
+    try:
+        exp_store.revoke("cred-exp-2", reason="reported stolen")
+        print(
+            "30. Expiring registry (expired registration): "
+            "ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "30. Expiring registry (expired registration): "
+            "REJECTED (forbidden)"
+        )
+    exp_registry.register(
+        "registry-machine", "cred-exp-3",
+        registered_at="2000-01-01T00:00:00Z",
+        expires_at="2999-01-01T00:00:00Z",
+    )
+    exp_store.revoke("cred-exp-3", reason="reported stolen")
+    print(
+        "30. Expiring registry (live registration): revocation "
+        "read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if exp_store.is_revoked("cred-exp-3")
+            else "ACCEPTED (ok)"
+        )
+    )
+    pruned = exp_registry.prune_expired()
+    print(
+        "30. Expiring registry (prune expired): %s"
+        % ("ACCEPTED (pruned)" if pruned == 1 else "REJECTED (kept)")
+    )
+
 if __name__ == "__main__":
     main()

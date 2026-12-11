@@ -565,6 +565,18 @@ identity: scoped, session-limited, and revocable.
     over the same path on both backends, and a damaged file
     fails closed instead of silently dropping every grant;
     demo step 29; 21 new tests, 543 total green).
+27. Expiring registry registrations (DONE 2026-12-11: an
+    optional expires_at on a CredentialRegistry registration,
+    validated at register and load time and required to fall
+    after registered_at; entries_for and every effective-set
+    check built on it stop counting a registration once its
+    expiry passes, on the in-memory registry, the file-backed
+    registry, the in-process backend, and the demo service;
+    prune_expired on the registry and through
+    POST /state/registry/prune-expired drops expired entries
+    and reports the count; entries without expires_at never
+    expire and old entries load unchanged; demo step 30; 24
+    new tests, 567 total green).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)

@@ -379,7 +379,7 @@ class FileCredentialRegistry(CredentialRegistry):
 
     # -- mutations -------------------------------------------------------
 
-    def register(self, client, credential_id, *, registered_by=None, registered_at=None):
+    def register(self, client, credential_id, *, registered_by=None, registered_at=None, expires_at=None):
         with _locked(self._path):
             self._reload_locked()
             newly = super().register(
@@ -387,10 +387,19 @@ class FileCredentialRegistry(CredentialRegistry):
                 credential_id,
                 registered_by=registered_by,
                 registered_at=registered_at,
+                expires_at=expires_at,
             )
             if newly:
                 self._persist_locked()
             return newly
+
+    def prune_expired(self, now=None):
+        with _locked(self._path):
+            self._reload_locked()
+            dropped = super().prune_expired(now)
+            if dropped:
+                self._persist_locked()
+            return dropped
 
     def unregister(self, client, credential_id):
         with _locked(self._path):
@@ -410,9 +419,9 @@ class FileCredentialRegistry(CredentialRegistry):
         self._refresh()
         return super().entries()
 
-    def entries_for(self, client):
+    def entries_for(self, client, now=None):
         self._refresh()
-        return super().entries_for(client)
+        return super().entries_for(client, now)
 
     def __len__(self):
         self._refresh()

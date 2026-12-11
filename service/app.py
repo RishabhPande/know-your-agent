@@ -213,6 +213,7 @@ class StateRegistryRequest(BaseModel):
     client: str
     credential_id: str
     registered_at: str | None = None
+    expires_at: str | None = None
 
 
 class StateRegistryRemoveRequest(BaseModel):
@@ -524,7 +525,7 @@ def create_app(
             extra,
         )
 
-    def _administer_registry_for(authorization, action, client, credential_id, registered_at=None):
+    def _administer_registry_for(authorization, action, client, credential_id, registered_at=None, expires_at=None):
         """Run one registry administration call for this app.
 
         The scope guard has already authenticated the caller and
@@ -547,6 +548,7 @@ def create_app(
                 client=client,
                 credential_id=credential_id,
                 registered_at=registered_at,
+                expires_at=expires_at,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -784,7 +786,12 @@ def create_app(
             request.client,
             request.credential_id,
             registered_at=request.registered_at,
+            expires_at=request.expires_at,
         )
+
+    @app.post("/state/registry/prune-expired", dependencies=state_registry_write)
+    def state_registry_prune_expired():
+        return {"pruned": app.state.registry.prune_expired()}
 
     @app.post("/state/registry/remove", dependencies=state_registry_write)
     def state_registry_remove(
