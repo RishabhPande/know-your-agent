@@ -39,8 +39,9 @@ identity: scoped, session-limited, and revocable.
   2026-12-01, credential patterns and expiring state clients
   shipped 2026-12-03, token rotation shipped 2026-12-05,
   scoped prune shipped 2026-12-06, multiple previous
-  tokens shipped 2026-12-07, and the credential registry
-  shipped 2026-12-09 (see below). No candidate is
+  tokens shipped 2026-12-07, the credential registry
+  shipped 2026-12-09, and the persistent credential
+  registry shipped 2026-12-11 (see below). No candidate is
   committed for the next loop yet.
 
 ## Shipped since v0.1
@@ -347,10 +348,33 @@ identity: scoped, session-limited, and revocable.
   local validation and the remote stores' fail-closed errors;
   demo step 28; 23 new tests in
   tests/test_state_credential_registry.py, 522 total green.
-  Honest limits: the registry lives in the backend's memory, so
-  a backend restart forgets every registration while
-  configuration sets survive; patterns are still prefix-only;
-  and a token still encrypts nothing).
+  Honest limits at the time: the registry lived in the
+  backend's memory, so a backend restart forgot every
+  registration while configuration sets survive; that limit
+  is closed by the persistent registry below. Patterns are
+  still prefix-only; and a token still encrypts nothing).
+- Persistent credential registry (DONE 2026-12-11:
+  FileCredentialRegistry in kya/shared.py backs a
+  CredentialRegistry with a shared JSON file, with the file
+  stores' exact rules: every read reloads, register and
+  unregister rewrite atomically under an exclusive advisory
+  lock on a sibling .lock file, a damaged file raises
+  ValueError instead of starting empty, a missing file starts
+  empty, and the on-disk format is the in-memory registry's
+  own JSON so state moves freely between the two;
+  InProcessTransport gains registry_path and create_app gains
+  registry and registry_path, and neither backend combines a
+  path with a registry instance; a backend rebuilt over the
+  same path applies registrations made before the rebuild,
+  which the tests pin on both backends, while an unconfigured
+  in-memory backend still forgets, which the demo contrasts;
+  demo step 29; 21 new tests in
+  tests/test_state_registry_persistence.py, 543 total green.
+  Honest limits: the advisory lock covers one machine's
+  filesystem, so backend processes on different machines
+  still share one backend process rather than a file each;
+  patterns are still prefix-only; and a token still
+  encrypts nothing).
 
 ## Design rules
 - No real money, no real credentials, no vendor lock-in. Pure Python, minimal deps
@@ -531,6 +555,16 @@ identity: scoped, session-limited, and revocable.
     administrator pass on only what its own set covers;
     RemoteCredentialRegistry on the client side; demo step 28;
     23 new tests, 522 total green).
+26. Persistent credential registry (DONE 2026-12-11:
+    FileCredentialRegistry in kya/shared.py backs the registry
+    with a shared JSON file under the file stores' locking and
+    atomic-write rules, in the in-memory registry's own format;
+    InProcessTransport gains registry_path and create_app gains
+    registry and registry_path, neither combinable with a
+    registry instance; registrations survive a backend rebuild
+    over the same path on both backends, and a damaged file
+    fails closed instead of silently dropping every grant;
+    demo step 29; 21 new tests, 543 total green).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)

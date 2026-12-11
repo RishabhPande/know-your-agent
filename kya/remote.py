@@ -265,10 +265,13 @@ stores.
 
 Two honest limits remain. First, a token still does not encrypt
 anything, so tokens belong on a TLS-protected or trusted network.
-Second, the registry lives in the backend's memory, like the
+Second, the registry starts in the backend's memory, like the
 service's revocation and replay state in the demo: a backend
 restart forgets every registration, while configuration sets
-survive because they are configuration. Patterns are still
+survive because they are configuration, unless the backend is
+built with a ``registry_path`` (or a ``FileCredentialRegistry``
+from ``kya/shared.py``), which keeps registrations in a shared
+JSON file that survives the restart. Patterns are still
 prefix-only, with no suffix or interior matching. This also
 covers only the state contract: the demo service's other
 endpoints, including ``/revoke``, stay unauthenticated, because
@@ -1159,16 +1162,26 @@ class InProcessTransport:
     tests exercise.
     """
 
-    def __init__(self, revocations=None, replay_store=None, *, auth_token=None, auth_clients=None, registry=None):
+    def __init__(self, revocations=None, replay_store=None, *, auth_token=None, auth_clients=None, registry=None, registry_path=None):
+        if registry is not None and registry_path is not None:
+            raise ValueError("registry and registry_path cannot be combined")
         self.revocations = (
             revocations if revocations is not None else RevocationList()
         )
         self.replay_store = (
             replay_store if replay_store is not None else ReplayStore()
         )
-        self.registry = (
-            registry if registry is not None else CredentialRegistry()
-        )
+        if registry_path is not None:
+            # Imported here, not at module level: kya.shared imports
+            # CredentialRegistry from this module, so a top-level
+            # import back would be a cycle.
+            from .shared import FileCredentialRegistry
+
+            self.registry = FileCredentialRegistry(registry_path)
+        else:
+            self.registry = (
+                registry if registry is not None else CredentialRegistry()
+            )
         self._auth_token = _validate_auth_token(auth_token)
         self._auth_clients = _validate_state_clients(auth_clients, argument="auth_clients")
         if self._auth_token is not None and self._auth_clients is not None:

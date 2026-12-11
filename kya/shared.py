@@ -42,6 +42,14 @@ The on-disk format is exactly the ``to_json`` format of the
 in-memory stores, so a file written by hand, by ``to_json``, or by
 an older version loads here unchanged, and state can be moved
 between an in-memory store and a file-backed one freely.
+
+``FileCredentialRegistry`` applies the same treatment to the
+credential registry from ``kya/remote.py``. The registry shipped as
+an in-memory object held by the state backend, so a backend restart
+forgot every runtime registration while the client configuration
+that registrations widen survived, because it is configuration.
+Backed by a file, registrations survive the restart too, and two
+backend processes pointing at the same path agree on them.
 """
 
 import contextlib
@@ -54,6 +62,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX platforms
     fcntl = None
 
+from .remote import CREDENTIAL_REGISTRY_VERSION, CredentialRegistry
 from .replay import REPLAY_STORE_VERSION, ReplayStore
 from .revocation import REVOCATION_LIST_VERSION, RevocationList
 
@@ -304,6 +313,114 @@ class FileReplayStore(ReplayStore):
     def entries(self):
         self._refresh()
         return super().entries()
+
+    def to_dict(self):
+        self._refresh()
+        return super().to_dict()
+
+    def to_json(self):
+        self._refresh()
+        return super().to_json()
+
+
+class FileCredentialRegistry(CredentialRegistry):
+    """A ``CredentialRegistry`` backed by a shared JSON file.
+
+    Every method reloads from the file first, and ``register`` and
+    ``unregister`` write the merged state back before returning,
+    all under the file lock. Two instances, in this process or in
+    different processes, that share a path therefore see each
+    other's registrations immediately, and registrations survive
+    a backend restart, which the in-memory registry does not.
+    A damaged file raises ``ValueError`` instead of starting
+    empty, because starting empty would silently take back every
+    grant the registry had made.
+    """
+
+    def __init__(self, path):
+        self._path = _validate_path(path)
+        super().__init__()
+        with _locked(self._path):
+            self._reload_locked()
+
+    # -- file plumbing -------------------------------------------------
+
+    def _reload_locked(self):
+        """Reload entries from disk. Caller must hold the lock."""
+        text = _read_state_text(self._path)
+        if text is None:
+            self._entries = {}
+            return
+        loaded = CredentialRegistry.from_json(text)
+        self._entries = dict(loaded._entries)
+
+    def _refresh(self):
+        with _locked(self._path):
+            self._reload_locked()
+
+    def _persist_locked(self):
+        # Raw serialization only: the public to_json reloads, and
+        # reloading would try to take the lock this call already holds.
+        text = json.dumps(
+            {
+                "version": CREDENTIAL_REGISTRY_VERSION,
+                "entries": [
+                    dict(self._entries[key]) for key in sorted(self._entries)
+                ],
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        _write_state_text(self._path, text)
+
+    @property
+    def path(self):
+        return self._path
+
+    # -- mutations -------------------------------------------------------
+
+    def register(self, client, credential_id, *, registered_by=None, registered_at=None):
+        with _locked(self._path):
+            self._reload_locked()
+            newly = super().register(
+                client,
+                credential_id,
+                registered_by=registered_by,
+                registered_at=registered_at,
+            )
+            if newly:
+                self._persist_locked()
+            return newly
+
+    def unregister(self, client, credential_id):
+        with _locked(self._path):
+            self._reload_locked()
+            removed = super().unregister(client, credential_id)
+            if removed:
+                self._persist_locked()
+            return removed
+
+    # -- reads (each reloads, so peers' writes are visible) --------------
+
+    def get(self, client, credential_id):
+        self._refresh()
+        return super().get(client, credential_id)
+
+    def entries(self):
+        self._refresh()
+        return super().entries()
+
+    def entries_for(self, client):
+        self._refresh()
+        return super().entries_for(client)
+
+    def __len__(self):
+        self._refresh()
+        return super().__len__()
+
+    def __contains__(self, pair):
+        self._refresh()
+        return super().__contains__(pair)
 
     def to_dict(self):
         self._refresh()

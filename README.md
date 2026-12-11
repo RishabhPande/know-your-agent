@@ -80,6 +80,9 @@ Scope: up to $50 in electronics. Session: 1 hour.
 28. Credential registry (admin registers cred-reg-2): ACCEPTED (registered)
 28. Credential registry (after registration): revocation read back: REJECTED (revoked)
 28. Credential registry (after removal): REJECTED (forbidden)
+29. Persistent registry (admin registers cred-persist-2): ACCEPTED (registered)
+29. Persistent registry (after restart, registration kept): revocation read back: REJECTED (revoked)
+29. Persistent registry (in-memory registry, after restart): REJECTED (forbidden)
 ```
 
 Run the tests with:
@@ -721,16 +724,49 @@ per-client mode. The demo's step 28 registers a credential for
 a restricted machine, shows it revoking under the grant, then
 removes the registration and shows the machine forbidden again.
 
+The persistent registry closes the restart gap in that design.
+`FileCredentialRegistry` in `kya/shared.py` backs a registry
+with a shared JSON file, with the same rules as the file-backed
+revocation and replay stores: every read reloads from the file,
+every registration or removal rewrites it atomically under an
+advisory lock, a damaged file raises `ValueError` instead of
+starting empty (starting empty would silently take back every
+grant), and a missing file starts empty. The file format is the
+in-memory registry's own JSON, so state moves freely between
+the two. Both backends take it directly or build one from a
+path: `InProcessTransport(..., registry_path=...)` and
+`create_app(..., registry_path=...)`, and neither combines a
+path with a registry instance for the same state.
+
+```python
+from kya import FileCredentialRegistry
+
+registry = FileCredentialRegistry("state/registry.json")
+# In another process, or after a restart, the same path:
+same_registry = FileCredentialRegistry("state/registry.json")
+assert same_registry.entries() == registry.entries()
+```
+
+The demo's step 29 registers a credential on a file-backed
+backend, rebuilds the backend over the same file, and shows
+the machine still acting under the grant, then shows a rebuilt
+in-memory backend forgetting its registration instead. Two
+honest limits remain for the registry itself: the file lock is
+an advisory lock on one machine's filesystem, so backend
+processes on different machines still need one backend process
+(or a shared filesystem) rather than a file each, and patterns
+are still prefix-only, with no suffix or interior matching.
+
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The registry
-lives in the backend's memory, like the service's revocation
-and replay state in the demo, so a backend restart forgets
-every registration while configuration sets survive because
-they are configuration, and patterns are still prefix-only,
-with no suffix or interior matching. And the tokens cover
-only the state contract: the service's other endpoints, like
-`/revoke`, stay unauthenticated, because they are a local demo
-surface, not a deployment API.
+starts in the backend's memory unless a registry path or a
+file-backed registry is configured, like the service's
+revocation and replay state in the demo, so an unconfigured
+backend restart still forgets every registration while
+configuration sets survive because they are configuration.
+And the tokens cover only the state contract: the service's
+other endpoints, like `/revoke`, stay unauthenticated, because
+they are a local demo surface, not a deployment API.
 
 ## FastAPI demo service
 
@@ -926,7 +962,13 @@ runtime registrations on the state backend widen a named
 client's effective credential set beyond its configuration,
 administered under the broad scopes with no self-registration
 and a restricted administrator passing on only what it holds;
-demo step 28. The next loop has no committed candidate yet.
+demo step 28. The persistent credential registry shipped
+2026-12-11: `FileCredentialRegistry` backs a registry with a
+shared JSON file under the file stores' locking and atomic
+write rules, and both backends build one from a
+`registry_path`, so runtime registrations survive a backend
+restart instead of living only in its memory; demo step 29.
+The next loop has no committed candidate yet.
 Production
 authentication and merchant integration remain outside this
 demo's guarantees.

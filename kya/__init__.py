@@ -1,4 +1,4 @@
-"""Know Your Agent: the public API surface (v0.1 + delegation + revocation + audit + benchmark + agentrisk + corpus + evaluation + replay protection + shared and remote state + credential registry)."""
+"""Know Your Agent: the public API surface (v0.1 + delegation + revocation + audit + benchmark + agentrisk + corpus + evaluation + replay protection + shared and remote state + credential registry + persistent credential registry)."""
 
 from .agentrisk import (
     AGENTRISK_DATASET_URL,
@@ -99,7 +99,7 @@ from .remote import (
     RemoteStateError,
 )
 from .revocation import REVOCATION_LIST_VERSION, RevocationList
-from .shared import FileReplayStore, FileRevocationList
+from .shared import FileCredentialRegistry, FileReplayStore, FileRevocationList
 
 __all__ = [
     "AGENTRISK_DATASET_URL",
@@ -117,6 +117,7 @@ __all__ = [
     "DEFAULT_COUNTS",
     "DEFAULT_SEED",
     "EVALUATION_VERSION",
+    "FileCredentialRegistry",
     "FileReplayStore",
     "FileRevocationList",
     "InProcessTransport",

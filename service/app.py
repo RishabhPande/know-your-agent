@@ -51,7 +51,10 @@ Endpoints:
   scope and administering needs the broad ``write`` scope; no
   client may administer its own set, and a credential-restricted
   administrator may only pass on entries its own effective set
-  covers. The registry exists only in per-client mode.
+  covers. The registry exists only in per-client mode. With
+  ``registry_path`` the registry is backed by a shared JSON file,
+  so registrations survive a service restart; without one it
+  lives in this app's memory and a restart forgets them.
 - ``POST /benchmark``: score a fraud model against KYA-labeled records
   (``{"records": [...], "threshold": 0.5}``), returning the confusion
   matrix, precision, recall, F1, accuracy, and AUC. A malformed record
@@ -122,6 +125,7 @@ from kya.remote import (
 
 from kya import (
     CredentialRegistry,
+    FileCredentialRegistry,
     FileReplayStore,
     FileRevocationList,
     ReplayStore,
@@ -288,7 +292,7 @@ def _replay_kwargs(app, presentation_id):
 def create_app(
     public_key, *, revocations=None, audit=None, audit_public_key=None,
     replay_store=None, revocations_path=None, replay_store_path=None,
-    state_token=None, state_clients=None,
+    state_token=None, state_clients=None, registry=None, registry_path=None,
 ):
     """Build the demo service app for one trusted issuer public key.
 
@@ -363,6 +367,14 @@ def create_app(
     per-credential check, filtered list view, and scoped prune
     this app performs. It starts empty, so an app whose clients
     are never registered for behaves exactly as before.
+        registry: a ``CredentialRegistry`` to serve at the
+            ``/state/registry`` endpoints. A fresh empty registry is
+            created when omitted, so each app owns its registrations
+            unless the caller shares one, the same rule as revocations.
+        registry_path: path to a shared JSON file to back the
+            registry with ``FileCredentialRegistry``, so several
+            service processes agree on registrations and they
+            survive restarts. Cannot be combined with ``registry``.
 
     Returns a FastAPI app. The app holds no private key material.
     """
@@ -370,6 +382,8 @@ def create_app(
         raise ValueError("revocations and revocations_path cannot be combined")
     if replay_store is not None and replay_store_path is not None:
         raise ValueError("replay_store and replay_store_path cannot be combined")
+    if registry is not None and registry_path is not None:
+        raise ValueError("registry and registry_path cannot be combined")
     if state_token is not None and (
         not isinstance(state_token, str) or not state_token
     ):
@@ -397,7 +411,12 @@ def create_app(
     )
     app.state.state_token = state_token
     app.state.state_clients = state_clients
-    app.state.registry = CredentialRegistry()
+    if registry_path is not None:
+        app.state.registry = FileCredentialRegistry(registry_path)
+    else:
+        app.state.registry = (
+            registry if registry is not None else CredentialRegistry()
+        )
 
     def _require_state_scope(store, scope):
         def guard(authorization: str | None = Header(default=None)):

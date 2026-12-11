@@ -941,6 +941,89 @@ def main():
             "REJECTED (forbidden)"
         )
 
+    # Persistent credential registry: the registry above lives in
+    # the backend's memory, so a backend restart forgets every
+    # registration while the client configuration survives. A
+    # backend built with a registry_path keeps its registrations
+    # in a shared JSON file instead. The admin registers
+    # cred-persist-2 for the machine, the backend is rebuilt over
+    # the same file (the restart), and the machine can still act
+    # on the credential. A rebuilt in-memory backend, by
+    # contrast, has forgotten the registration it was given.
+    import os
+    import tempfile
+
+    persist_clients = {
+        "persist-admin": {
+            "token": "persist-admin-token",
+            "scopes": ["read", "write"],
+        },
+        "persist-machine": {
+            "token": "persist-machine-token",
+            "scopes": ["read", "write"],
+            "credential_ids": ["cred-persist-1"],
+        },
+    }
+    with tempfile.TemporaryDirectory() as persist_dir:
+        persist_path = os.path.join(persist_dir, "registry.json")
+        persist_backend = InProcessTransport(
+            auth_clients=persist_clients, registry_path=persist_path
+        )
+        persist_registry = RemoteCredentialRegistry(
+            transport=persist_backend, auth_token="persist-admin-token"
+        )
+        registered = persist_registry.register(
+            "persist-machine", "cred-persist-2"
+        )
+        print(
+            "29. Persistent registry (admin registers "
+            "cred-persist-2): %s"
+            % (
+                "ACCEPTED (registered)"
+                if registered
+                else "REJECTED (duplicate)"
+            )
+        )
+        restarted_backend = InProcessTransport(
+            auth_clients=persist_clients, registry_path=persist_path
+        )
+        restarted_store = RemoteRevocationList(
+            transport=restarted_backend,
+            auth_token="persist-machine-token",
+        )
+        restarted_store.revoke(
+            "cred-persist-2", reason="reported stolen"
+        )
+        print(
+            "29. Persistent registry (after restart, registration "
+            "kept): revocation read back: %s"
+            % (
+                "REJECTED (revoked)"
+                if restarted_store.is_revoked("cred-persist-2")
+                else "ACCEPTED (ok)"
+            )
+        )
+    memory_backend = InProcessTransport(auth_clients=persist_clients)
+    memory_registry = RemoteCredentialRegistry(
+        transport=memory_backend, auth_token="persist-admin-token"
+    )
+    memory_registry.register("persist-machine", "cred-persist-2")
+    forgotten_backend = InProcessTransport(auth_clients=persist_clients)
+    forgotten_store = RemoteRevocationList(
+        transport=forgotten_backend, auth_token="persist-machine-token"
+    )
+    try:
+        forgotten_store.revoke("cred-persist-2", reason="reported stolen")
+        print(
+            "29. Persistent registry (in-memory registry, after "
+            "restart): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "29. Persistent registry (in-memory registry, after "
+            "restart): REJECTED (forbidden)"
+        )
+
 
 if __name__ == "__main__":
     main()

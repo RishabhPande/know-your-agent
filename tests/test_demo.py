@@ -62,6 +62,9 @@ EXPECTED_LINES = [
     "28. Credential registry (admin registers cred-reg-2): ACCEPTED (registered)",
     "28. Credential registry (after registration): revocation read back: REJECTED (revoked)",
     "28. Credential registry (after removal): REJECTED (forbidden)",
+    "29. Persistent registry (admin registers cred-persist-2): ACCEPTED (registered)",
+    "29. Persistent registry (after restart, registration kept): revocation read back: REJECTED (revoked)",
+    "29. Persistent registry (in-memory registry, after restart): REJECTED (forbidden)",
 ]
 
 
