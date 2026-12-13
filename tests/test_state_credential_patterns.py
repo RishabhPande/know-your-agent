@@ -11,6 +11,9 @@ list endpoints answer with a filtered view of only matching
 entries, prune drops only a pattern-restricted client's own
 entries, malformed patterns are configuration errors, and exact
 entries keep their old meaning, mixed with patterns or alone.
+Interior patterns such as ``cred-*-x`` were in the malformed
+list until glob patterns landed; they live in
+tests/test_state_glob_patterns.py now.
 """
 
 import pytest
@@ -63,7 +66,6 @@ def test_prefix_pattern_passes_validation():
 @pytest.mark.parametrize("entry", [
     "*",
     "**",
-    "cred-*-x",
     "cred**",
     "cred-*-*",
     "",

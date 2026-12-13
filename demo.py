@@ -1078,5 +1078,48 @@ def main():
         % ("ACCEPTED (pruned)" if pruned == 1 else "REJECTED (kept)")
     )
 
+    # Glob credential patterns: a pattern entry used to carry
+    # its single * only at the end, so families that share a
+    # suffix, or both ends, could not be named. The * may now
+    # sit anywhere. This machine holds cred-*-eu, so it revokes
+    # a credential that starts with cred- and ends with -eu,
+    # and is refused on one that ends with -us instead.
+    glob_clients = {
+        "glob-machine": {
+            "token": "glob-machine-token",
+            "scopes": ["read", "write"],
+            "credential_ids": ["cred-*-eu"],
+        },
+        "glob-admin": {
+            "token": "glob-admin-token",
+            "scopes": ["read", "write"],
+        },
+    }
+    glob_backend = InProcessTransport(auth_clients=glob_clients)
+    glob_store = RemoteRevocationList(
+        transport=glob_backend, auth_token="glob-machine-token"
+    )
+    glob_store.revoke("cred-fleet-9-eu", reason="reported stolen")
+    print(
+        "31. Glob patterns (machine token, cred-*-eu): revocation "
+        "read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if glob_store.is_revoked("cred-fleet-9-eu")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        glob_store.revoke("cred-fleet-9-us", reason="reported stolen")
+        print(
+            "31. Glob patterns (machine token revokes outside "
+            "the pattern): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "31. Glob patterns (machine token revokes outside "
+            "the pattern): REJECTED (forbidden)"
+        )
+
 if __name__ == "__main__":
     main()

@@ -68,6 +68,8 @@ EXPECTED_LINES = [
     "30. Expiring registry (expired registration): REJECTED (forbidden)",
     "30. Expiring registry (live registration): revocation read back: REJECTED (revoked)",
     "30. Expiring registry (prune expired): ACCEPTED (pruned)",
+    "31. Glob patterns (machine token, cred-*-eu): revocation read back: REJECTED (revoked)",
+    "31. Glob patterns (machine token revokes outside the pattern): REJECTED (forbidden)",
 ]
 
 

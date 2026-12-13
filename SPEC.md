@@ -41,7 +41,9 @@ identity: scoped, session-limited, and revocable.
   scoped prune shipped 2026-12-06, multiple previous
   tokens shipped 2026-12-07, the credential registry
   shipped 2026-12-09, and the persistent credential
-  registry shipped 2026-12-11 (see below). No candidate is
+  registry shipped 2026-12-11, expiring registry
+  registrations shipped 2026-12-11, and glob credential
+  patterns shipped 2026-12-13 (see below). No candidate is
   committed for the next loop yet.
 
 ## Shipped since v0.1
@@ -577,6 +579,25 @@ identity: scoped, session-limited, and revocable.
     and reports the count; entries without expires_at never
     expire and old entries load unchanged; demo step 30; 24
     new tests, 567 total green).
+28. Glob credential patterns (DONE 2026-12-13: a credential
+    pattern's single * may now sit anywhere in the entry, not
+    only at the end, so *-2026 names a suffix family and
+    cred-*-eu pins both ends of an id at once, while cred-fleet-*
+    keeps its prefix meaning; matching requires the id to hold
+    both literal ends without overlap, and the * may stand for
+    an empty run; a bare * and any entry with more than one *
+    stay configuration errors, on client specs, on registry
+    registrations, and on the RemoteCredentialRegistry client;
+    registry coverage between patterns stays exact, a pattern
+    covering another exactly when its literal prefix starts
+    with the holder's prefix and its literal suffix ends with
+    the holder's suffix; the two legacy tests that pinned
+    interior patterns as malformed now pin repeated wildcards
+    instead; demo step 31; 21 new tests in
+    tests/test_state_glob_patterns.py, 587 total green.
+    Honest limits: patterns are single-wildcard globs, with
+    no repeated wildcards and no character classes; and a
+    token still encrypts nothing).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)

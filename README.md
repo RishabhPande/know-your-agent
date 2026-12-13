@@ -86,6 +86,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 30. Expiring registry (expired registration): REJECTED (forbidden)
 30. Expiring registry (live registration): revocation read back: REJECTED (revoked)
 30. Expiring registry (prune expired): ACCEPTED (pruned)
+31. Glob patterns (machine token, cred-*-eu): revocation read back: REJECTED (revoked)
+31. Glob patterns (machine token revokes outside the pattern): REJECTED (forbidden)
 ```
 
 Run the tests with:
@@ -644,12 +646,16 @@ prune drops only that client's own entries (scoped prune,
 below). A spec without `credential_ids` is unrestricted, so
 older configurations work unchanged.
 
-Credential patterns widen one entry in that set. An entry ending
-in a single `*` is a prefix pattern: `cred-fleet-*` covers every
-credential id that starts with `cred-fleet-`, so a fleet machine
-whose credentials are minted under one prefix acts on new ids
-without a configuration change. The `*` may appear only once and
-only at the end, and a bare `*` is a configuration error, not a
+Credential patterns widen one entry in that set. An entry with
+a single `*` is a glob pattern: the `*` stands for any run of
+characters, including an empty one, and the literal text on
+either side anchors the ends of the id. `cred-fleet-*` covers
+every credential id that starts with `cred-fleet-`, so a fleet
+machine whose credentials are minted under one prefix acts on
+new ids without a configuration change; `*-2026` covers a
+suffix family, and `cred-*-eu` pins both ends at once. The `*`
+may appear only once, at least one literal character must sit
+beside it, and a bare `*` is a configuration error, not a
 pattern that matches everything. Exact entries and patterns may
 be mixed in one set, and a pattern-restricted client gets the
 same filtered list views and the same scoped prune as an
@@ -690,7 +696,7 @@ entries was a global operation: one client pruning could
 forget another client's spent presentations and reopen their
 replay hole. A restricted client's prune now drops only its
 own entries: the backend resolves the client's exact ids and
-prefix patterns against the entries the store holds and prunes
+patterns against the entries the store holds and prunes
 with that concrete id set, so the cutoff can be as aggressive
 as the client likes and no other client's entry moves, and the
 count it gets back counts only its own drops. Unrestricted
@@ -708,7 +714,7 @@ backend configuration. A backend also holds a
 `CredentialRegistry`: runtime registrations, made through
 `POST /state/registry` (or `RemoteCredentialRegistry` on the
 client side), that add one credential entry, an exact id or a
-prefix pattern, to one named client's effective set, and
+glob pattern, to one named client's effective set, and
 removals that take a registration back. The effective set is the
 configuration set plus the client's registrations, everywhere
 the set is used: the per-credential checks, the filtered list
@@ -773,7 +779,20 @@ honest limits remain for the registry itself: the file lock is
 an advisory lock on one machine's filesystem, so backend
 processes on different machines still need one backend process
 (or a shared filesystem) rather than a file each, and patterns
-are still prefix-only, with no suffix or interior matching.
+are single-wildcard globs, with no repeated wildcards and no
+character classes.
+
+Glob patterns close the prefix-only limit of the first pattern
+form. Keeping the wildcard count at one is what keeps the
+registry's coverage rule exact: a pattern covers another
+pattern precisely when its literal prefix starts with the
+holder's prefix and its literal suffix ends with the holder's
+suffix, so a restricted administrator holding `cred-*-eu` can
+pass on `cred-ab*-eu` and any matching exact id, but not
+`cred-fleet-*`, whose matches need not end in `eu`. The demo's
+step 31 gives a machine the pattern `cred-*-eu` and shows it
+revoking a matching credential and refused on one ending in
+`us`.
 
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The registry
@@ -991,6 +1010,10 @@ registration may carry an `expires_at`, after which it stops
 widening the client's effective set, with `prune_expired` on
 the registry, both backends, and the file-backed registry to
 drop expired entries; demo step 30.
+Glob credential patterns shipped 2026-12-13: a pattern's
+single `*` may sit anywhere in the entry, so suffix families
+and both-ends families are nameable as well as prefixes, with
+registry coverage between patterns kept exact; demo step 31.
 The next loop has no committed candidate yet.
 Production
 authentication and merchant integration remain outside this

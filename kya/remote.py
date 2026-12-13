@@ -138,19 +138,27 @@ is unrestricted, so configurations written before per-credential
 scoping keep working unchanged.
 
 Credential patterns widen one entry in that set from a single
-exact id to a whole family of ids. An entry ending in a single
-``*`` is a prefix pattern: ``cred-fleet-*`` matches every
-credential id that starts with ``cred-fleet-``, and a fleet
-machine whose credentials are minted under one prefix no longer
-needs its configuration rewritten for every new credential.
-The ``*`` may appear only once and only at the end, and the
-prefix before it must be non-empty, so a bare ``*`` (which would
-match everything and quietly undo the restriction) and interior
-wildcards are configuration errors, not patterns. Exact entries
-keep their old meaning, patterns and exact ids may be mixed in
-one set, and a pattern-restricted client is restricted in every
-way an exact-id client is, including the filtered list views
-and the scoped prune described below.
+exact id to a whole family of ids. An entry with a single
+``*`` is a glob pattern: the ``*`` stands for any run of
+characters, including an empty one, and the literal text on
+either side must anchor the ends of the id. ``cred-fleet-*``
+matches every credential id that starts with ``cred-fleet-``,
+so a fleet machine whose credentials are minted under one
+prefix no longer needs its configuration rewritten for every
+new credential; ``*-2026`` matches by suffix, and
+``cred-*-eu`` pins both ends at once. The ``*`` may appear
+only once, and at least one literal character must sit beside
+it, so a bare ``*`` (which would match everything and quietly
+undo the restriction) and repeated wildcards are configuration
+errors, not patterns. Keeping the wildcard count at one also
+keeps pattern coverage decidable: a pattern covers another
+pattern exactly when its own literal prefix and suffix sit
+inside the holder's, which is what the registry administration
+rules below rely on. Exact entries keep their old meaning,
+patterns and exact ids may be mixed in one set, and a
+pattern-restricted client is restricted in every way an
+exact-id client is, including the filtered list views and the
+scoped prune described below.
 
 Expiring clients close the standing-token limit of the per-client
 map. A client spec may carry ``expires_at``, a datetime or an
@@ -216,7 +224,7 @@ replay entries was a global operation: one client pruning
 could forget another client's spent presentations and reopen
 their replay hole. A restricted client's prune now drops only
 its own entries. The backend resolves the client's exact ids
-and prefix patterns against the entries the store holds and
+and patterns against the entries the store holds and
 prunes with that concrete id set, so the cutoff can be as
 aggressive as the client likes and no other client's entry
 moves; the count it gets back counts only its own drops. An
@@ -233,7 +241,7 @@ only in the backend configuration: a credential minted under a
 prefix no client held extended nobody's set until someone edited
 that configuration and restarted the backend. A backend now also
 holds a ``CredentialRegistry``: runtime registrations that add one
-credential entry (an exact id or a prefix pattern, validated the
+credential entry (an exact id or a glob pattern, validated the
 same way as configuration entries) to one named client's effective
 set, and removals that take a registration back. The effective set
 a request is checked against is the configuration set plus the
@@ -271,9 +279,10 @@ restart forgets every registration, while configuration sets
 survive because they are configuration, unless the backend is
 built with a ``registry_path`` (or a ``FileCredentialRegistry``
 from ``kya/shared.py``), which keeps registrations in a shared
-JSON file that survives the restart. Patterns are still
-prefix-only, with no suffix or interior matching. This also
-covers only the state contract: the demo service's other
+JSON file that survives the restart. Patterns are
+single-wildcard globs, with no repeated wildcards and no
+character classes. This also covers only the state contract:
+the demo service's other
 endpoints, including ``/revoke``, stay unauthenticated, because
 they are a local demo surface, not a deployment API.
 """
@@ -340,10 +349,11 @@ def _validate_state_clients(clients, *, argument="state_clients"):
 
     A spec may also carry ``credential_ids``: a non-empty
     collection of non-empty credential id strings naming the only
-    credentials this client may act on. An entry ending in a
-    single ``*`` is a prefix pattern matching every id that
-    starts with the text before the ``*``; the ``*`` may appear
-    only once and only at the end, and a bare ``*`` is rejected.
+    credentials this client may act on. An entry with a single
+    ``*`` is a glob pattern matching every id that starts with
+    the text before the ``*`` and ends with the text after it;
+    the ``*`` may appear only once, at least one literal
+    character must sit beside it, and a bare ``*`` is rejected.
     When the key is absent the client is unrestricted, matching
     configurations written before per-credential scoping existed.
 
@@ -411,7 +421,7 @@ def _validate_state_clients(clients, *, argument="state_clients"):
                 not _valid_credential_id_entry(item)
                 for item in credential_id_set
             ):
-                raise ValueError(argument + " credential_ids for %r must be a non-empty collection of non-empty strings, each an exact credential id or a prefix pattern ending in a single *" % client_id)
+                raise ValueError(argument + " credential_ids for %r must be a non-empty collection of non-empty strings, each an exact credential id or a glob pattern with a single *" % client_id)
             credential_ids = credential_id_set
         expires_at = spec.get("expires_at")
         if expires_at is not None:
@@ -649,30 +659,43 @@ def _valid_credential_id_entry(item):
     """True when one ``credential_ids`` entry is well formed.
 
     An entry is an exact credential id (any non-empty string
-    without a ``*``) or a prefix pattern: a non-empty prefix
-    followed by a single trailing ``*``. A bare ``*``, a ``*``
-    anywhere else, and more than one ``*`` are all rejected, so
-    a pattern can never silently match every credential.
+    without a ``*``) or a glob pattern: a single ``*`` anywhere
+    in the entry, with at least one literal character beside
+    it, standing for any run of characters, including an empty
+    one. A bare ``*`` and more than one ``*`` are both rejected,
+    so a pattern can never silently match every credential, and
+    pattern coverage stays decidable for the registry rules.
     """
     if not isinstance(item, str) or not item:
         return False
     if "*" not in item:
         return True
-    return item.endswith("*") and item.count("*") == 1 and len(item) > 1
+    return item.count("*") == 1 and len(item) > 1
 
 
 def _credential_entry_matches(entry, credential_id):
     """True when one ``credential_ids`` entry covers an id.
 
-    An exact entry matches only itself. A prefix pattern (an
-    entry ending in ``*``) matches every id that starts with
-    the text before the ``*``.
+    An exact entry matches only itself. A glob pattern (an
+    entry with one ``*``) matches every id that starts with
+    the text before the ``*`` and ends with the text after
+    it, with at least those literal characters present: so
+    ``cred-fleet-*`` is the old prefix pattern, ``*-2026``
+    matches by suffix, and ``cred-*-eu`` matches by both ends
+    at once. The ``*`` may stand for an empty run, so
+    ``cred-fleet-*`` also matches the id ``cred-fleet-``
+    itself, exactly as it did when it was prefix-only.
     """
     if not isinstance(entry, str) or not isinstance(credential_id, str):
         return False
-    if entry.endswith("*"):
-        return credential_id.startswith(entry[:-1])
-    return entry == credential_id
+    if "*" not in entry:
+        return entry == credential_id
+    prefix, suffix = entry.split("*")
+    return (
+        len(credential_id) >= len(prefix) + len(suffix)
+        and credential_id.startswith(prefix)
+        and credential_id.endswith(suffix)
+    )
 
 
 def _client_allows_credential(spec, credential_id, extra_entries=None):
@@ -680,8 +703,8 @@ def _client_allows_credential(spec, credential_id, extra_entries=None):
 
     A spec with no ``credential_ids`` is unrestricted. A restricted
     spec allows only the ids its entries cover: exact entries
-    match themselves, and prefix patterns match every id under
-    their prefix. ``extra_entries`` carries the client's registry
+    match themselves, and glob patterns match every id whose
+    ends fit the pattern's literal prefix and suffix. ``extra_entries`` carries the client's registry
     registrations, which widen the configuration set in exactly
     the same way, entry for entry.
     """
@@ -723,7 +746,7 @@ def _prune_replay_store(store, spec, seen_before, extra_entries=None):
 
     An unrestricted spec (or no spec at all) prunes globally, the
     behaviour prune has always had. A credential-restricted spec
-    prunes only its own entries: its exact ids and prefix patterns
+    prunes only its own entries: its exact ids and glob patterns
     are resolved against the entries the store currently holds,
     and the concrete ids go to the store's prune as its
     per-credential filter, so no other client's entry can drop
@@ -824,7 +847,7 @@ class CredentialRegistry:
     """Runtime credential registrations held by a state backend.
 
     A registration adds one credential entry (an exact credential
-    id or a prefix pattern, the same entry forms a client spec's
+    id or a glob pattern, the same entry forms a client spec's
     ``credential_ids`` accepts) to one named client's effective
     credential set, without editing the backend configuration.
     Each entry records the target ``client``, the ``credential_id``
@@ -891,7 +914,7 @@ class CredentialRegistry:
         if not _valid_credential_id_entry(credential_id):
             raise ValueError(
                 "registry entry credential_id must be an exact "
-                "credential id or a prefix pattern ending in a "
+                "credential id or a glob pattern with a "
                 "single *"
             )
         registered_by = entry.get("registered_by")
@@ -1065,21 +1088,33 @@ class CredentialRegistry:
 def _entry_covers(holder_entry, entry):
     """True when one held entry covers another credential entry.
 
-    An exact entry covers only itself. A prefix pattern covers
-    every exact id under its prefix, and also a narrower pattern
-    whose whole prefix sits under it, so a fleet administrator
-    holding ``cred-fleet-*`` can pass on ``cred-fleet-eu-*`` but
-    not ``cred-*`` (which no well-formed entry can express) or a
-    sibling prefix.
+    An exact entry covers only itself. A glob pattern covers
+    every exact id it matches, and also a narrower pattern
+    whose language sits inside its own: with the holder split
+    as prefix and suffix around its ``*``, a pattern entry is
+    covered exactly when its own prefix starts with the
+    holder's prefix and its own suffix ends with the holder's
+    suffix, because every id the entry can match then starts
+    and ends the way the holder demands, and any entry failing
+    either side has matches the holder rejects. So a fleet
+    administrator holding ``cred-fleet-*`` can pass on
+    ``cred-fleet-eu-*``, but not ``cred-*`` or a sibling
+    prefix, and a holder of ``cred-*-eu`` can pass on
+    ``cred-ab*-eu`` but not ``cred-fleet-*``, whose matches
+    need not end in ``eu``.
     """
     if not isinstance(holder_entry, str) or not isinstance(entry, str):
         return False
-    if not holder_entry.endswith("*"):
+    if "*" not in holder_entry:
         return holder_entry == entry
-    prefix = holder_entry[:-1]
-    if entry.endswith("*"):
-        return entry[:-1].startswith(prefix)
-    return entry.startswith(prefix)
+    if "*" not in entry:
+        return _credential_entry_matches(holder_entry, entry)
+    holder_prefix, holder_suffix = holder_entry.split("*")
+    entry_prefix, entry_suffix = entry.split("*")
+    return (
+        entry_prefix.startswith(holder_prefix)
+        and entry_suffix.endswith(holder_suffix)
+    )
 
 
 def _spec_covers_entry(spec, entry, extra_entries=None):
@@ -1123,7 +1158,7 @@ def _administer_registry(registry, clients, *, actor_id, actor_spec, actor_extra
     if not _valid_credential_id_entry(credential_id):
         raise ValueError(
             "credential_id must be an exact credential id or a "
-            "prefix pattern ending in a single *"
+            "glob pattern with a single *"
         )
     if actor_id is None or actor_id == client:
         return 403, "a state client cannot administer its own credential set"
@@ -1684,7 +1719,7 @@ class RemoteCredentialRegistry(_RemoteBase):
         if not _valid_credential_id_entry(credential_id):
             raise ValueError(
                 "credential_id must be an exact credential id or a "
-                "prefix pattern ending in a single *"
+                "glob pattern with a single *"
             )
         parsed = self._request(
             "POST",

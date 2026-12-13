@@ -213,7 +213,7 @@ class ReplayStore:
         says. That is the per-credential form of prune the shared
         state backends use for credential-restricted clients (see
         ``kya/remote.py``): the backend resolves the client's exact
-        ids and prefix patterns against the entries it holds and
+        ids and patterns against the entries it holds and
         passes the concrete ids here, so one client can clear its
         own old entries without touching another client's. An empty
         collection drops nothing. A bare string is a ``ValueError``,
