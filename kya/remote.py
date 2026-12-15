@@ -150,15 +150,33 @@ new credential; ``*-2026`` matches by suffix, and
 only once, and at least one literal character must sit beside
 it, so a bare ``*`` (which would match everything and quietly
 undo the restriction) and repeated wildcards are configuration
-errors, not patterns. Keeping the wildcard count at one also
-keeps pattern coverage decidable: a pattern covers another
-pattern exactly when its own literal prefix and suffix sit
-inside the holder's, which is what the registry administration
-rules below rely on. Exact entries keep their old meaning,
-patterns and exact ids may be mixed in one set, and a
-pattern-restricted client is restricted in every way an
+errors, not patterns. Keeping the ``*`` count at one also
+keeps pattern coverage decidable, which is what the registry
+administration rules below rely on. Exact entries keep their
+old meaning, patterns and exact ids may be mixed in one set,
+and a pattern-restricted client is restricted in every way an
 exact-id client is, including the filtered list views and the
 scoped prune described below.
+
+Single-character wildcards widen the fixed ends of a pattern.
+A ``?`` in the text on either side of the ``*`` stands for
+exactly one character, whatever it is, so
+``cred-fleet-?-eu-*`` names the family whose middle is one
+character long and no other: it matches ``cred-fleet-9-eu-1``
+and refuses ``cred-fleet-99-eu-1``, which no prefix, suffix, or
+both-ends pattern could separate from its one-character
+siblings without listing ids. A pattern must still carry at
+least one literal character, so ``?*`` joins the bare ``*``
+as a configuration error. Coverage stays exact with ``?``
+in play: a holder character covers the entry character
+facing it when it is a ``?`` or the same literal, a holder
+character reaching past the entry's fixed end faces the
+entry's arbitrary middle run and so must be a ``?``, and the
+holder's fixed ends together may not be longer than the
+entry's, which is the full rule the registry administration
+below relies on. A ``?`` in an entry with no ``*`` is not a
+wildcard: the entry is an exact id and the ``?`` is one of
+its literal characters, so exact ids keep their meaning.
 
 Expiring clients close the standing-token limit of the per-client
 map. A client spec may carry ``expires_at``, a datetime or an
@@ -279,9 +297,11 @@ restart forgets every registration, while configuration sets
 survive because they are configuration, unless the backend is
 built with a ``registry_path`` (or a ``FileCredentialRegistry``
 from ``kya/shared.py``), which keeps registrations in a shared
-JSON file that survives the restart. Patterns are
-single-wildcard globs, with no repeated wildcards and no
-character classes. This also covers only the state contract:
+JSON file that survives the restart. Patterns carry a single
+``*`` plus any number of ``?`` single-character wildcards in
+their fixed ends, with no repeated ``*`` and no character
+classes, and a ``?`` inside a pattern can never name a literal
+question mark. This also covers only the state contract:
 the demo service's other
 endpoints, including ``/revoke``, stay unauthenticated, because
 they are a local demo surface, not a deployment API.
@@ -660,31 +680,60 @@ def _valid_credential_id_entry(item):
 
     An entry is an exact credential id (any non-empty string
     without a ``*``) or a glob pattern: a single ``*`` anywhere
-    in the entry, with at least one literal character beside
-    it, standing for any run of characters, including an empty
-    one. A bare ``*`` and more than one ``*`` are both rejected,
-    so a pattern can never silently match every credential, and
-    pattern coverage stays decidable for the registry rules.
+    in the entry, standing for any run of characters, including
+    an empty one, with ``?`` in the text on either side standing
+    for exactly one character, whatever it is. A pattern must
+    carry at least one literal character (a character that is
+    neither ``*`` nor ``?``), so a bare ``*`` and a pattern of
+    wildcards alone, like ``?*``, are both rejected: a pattern
+    can never silently match every credential, or nearly every
+    one. More than one ``*`` is rejected too, so pattern
+    coverage stays decidable for the registry rules. A ``?``
+    in an entry without a ``*`` is not a wildcard at all: the
+    entry is an exact id and the ``?`` is a literal character
+    of that id.
     """
     if not isinstance(item, str) or not item:
         return False
     if "*" not in item:
         return True
-    return item.count("*") == 1 and len(item) > 1
+    return item.count("*") == 1 and any(
+        char not in "*?" for char in item
+    )
+
+
+def _segment_matches(segment, text):
+    """True when a pattern segment matches the same-length text.
+
+    Each character of the segment must equal the character
+    facing it, except a ``?``, which matches any single
+    character. The two must have the same length: a ``?``
+    stands for exactly one character, never for none and
+    never for a run.
+    """
+    return len(segment) == len(text) and all(
+        token == "?" or token == char
+        for token, char in zip(segment, text)
+    )
 
 
 def _credential_entry_matches(entry, credential_id):
     """True when one ``credential_ids`` entry covers an id.
 
     An exact entry matches only itself. A glob pattern (an
-    entry with one ``*``) matches every id that starts with
-    the text before the ``*`` and ends with the text after
-    it, with at least those literal characters present: so
-    ``cred-fleet-*`` is the old prefix pattern, ``*-2026``
-    matches by suffix, and ``cred-*-eu`` matches by both ends
-    at once. The ``*`` may stand for an empty run, so
-    ``cred-fleet-*`` also matches the id ``cred-fleet-``
-    itself, exactly as it did when it was prefix-only.
+    entry with one ``*``) matches every id whose first
+    characters fit the text before the ``*`` and whose last
+    characters fit the text after it, with at least those
+    characters present: so ``cred-fleet-*`` is the old prefix
+    pattern, ``*-2026`` matches by suffix, and ``cred-*-eu``
+    matches by both ends at once. A ``?`` in either text
+    matches any single character in its place, so
+    ``cred-fleet-?-eu-*`` matches ``cred-fleet-9-eu-1`` but not
+    ``cred-fleet-99-eu-1``, whose middle is one character too
+    long for the pattern's fixed ends. The ``*`` may stand
+    for an empty run, so ``cred-fleet-*`` also matches the
+    id ``cred-fleet-`` itself, exactly as it did when it was
+    prefix-only.
     """
     if not isinstance(entry, str) or not isinstance(credential_id, str):
         return False
@@ -693,8 +742,10 @@ def _credential_entry_matches(entry, credential_id):
     prefix, suffix = entry.split("*")
     return (
         len(credential_id) >= len(prefix) + len(suffix)
-        and credential_id.startswith(prefix)
-        and credential_id.endswith(suffix)
+        and _segment_matches(prefix, credential_id[: len(prefix)])
+        and _segment_matches(
+            suffix, credential_id[len(credential_id) - len(suffix):]
+        )
     )
 
 
@@ -1085,23 +1136,42 @@ class CredentialRegistry:
         return cls.from_dict(data)
 
 
+def _token_covers(holder_token, entry_token):
+    """True when one pattern character accepts another's matches.
+
+    A ``?`` accepts every character, so it covers any token.
+    A literal character covers only itself: in particular it
+    does not cover an entry ``?``, whose matches range over
+    every character.
+    """
+    return holder_token == "?" or holder_token == entry_token
+
+
 def _entry_covers(holder_entry, entry):
     """True when one held entry covers another credential entry.
 
     An exact entry covers only itself. A glob pattern covers
     every exact id it matches, and also a narrower pattern
-    whose language sits inside its own: with the holder split
-    as prefix and suffix around its ``*``, a pattern entry is
-    covered exactly when its own prefix starts with the
-    holder's prefix and its own suffix ends with the holder's
-    suffix, because every id the entry can match then starts
-    and ends the way the holder demands, and any entry failing
-    either side has matches the holder rejects. So a fleet
-    administrator holding ``cred-fleet-*`` can pass on
+    whose language sits inside its own. With both patterns
+    split as prefix and suffix around their ``*``, coverage
+    is exact under three conditions together. First, the
+    holder's fixed ends must fit inside the entry's shortest
+    matches: the holder's prefix and suffix lengths together
+    may not exceed the entry's. Second, every holder prefix
+    character must cover the entry character facing it, where
+    the holder reaches past the entry's prefix its character
+    faces the entry's arbitrary middle run and must be a
+    ``?``. Third, the same from the other end for the
+    suffixes. Any pattern failing a condition has a match the
+    holder rejects: a too-short one, or one whose character
+    at the failing place the holder's literal refuses. So a
+    fleet administrator holding ``cred-fleet-*`` can pass on
     ``cred-fleet-eu-*``, but not ``cred-*`` or a sibling
-    prefix, and a holder of ``cred-*-eu`` can pass on
+    prefix, a holder of ``cred-*-eu`` can pass on
     ``cred-ab*-eu`` but not ``cred-fleet-*``, whose matches
-    need not end in ``eu``.
+    need not end in ``eu``, and a holder of ``cred-?9-*``
+    can pass on ``cred-a9-*`` but not ``cred-??-*``, whose
+    character at the ``9``'s place need not be a ``9``.
     """
     if not isinstance(holder_entry, str) or not isinstance(entry, str):
         return False
@@ -1111,10 +1181,25 @@ def _entry_covers(holder_entry, entry):
         return _credential_entry_matches(holder_entry, entry)
     holder_prefix, holder_suffix = holder_entry.split("*")
     entry_prefix, entry_suffix = entry.split("*")
-    return (
-        entry_prefix.startswith(holder_prefix)
-        and entry_suffix.endswith(holder_suffix)
-    )
+    if len(holder_prefix) + len(holder_suffix) > len(
+        entry_prefix
+    ) + len(entry_suffix):
+        return False
+    for index, token in enumerate(holder_prefix):
+        if index < len(entry_prefix):
+            if not _token_covers(token, entry_prefix[index]):
+                return False
+        elif token != "?":
+            return False
+    for offset, token in enumerate(reversed(holder_suffix)):
+        if offset < len(entry_suffix):
+            if not _token_covers(
+                token, entry_suffix[len(entry_suffix) - 1 - offset]
+            ):
+                return False
+        elif token != "?":
+            return False
+    return True
 
 
 def _spec_covers_entry(spec, entry, extra_entries=None):

@@ -344,9 +344,10 @@ def create_app(
             endpoints answer with only that client's entries, and
             prune drops only that client's own entries, never
             another client's. An entry with a single ``*`` is a glob
-            pattern covering every credential id that starts with
-            the text before the ``*`` and ends with the text after
-            it. A spec may also carry ``expires_at``, a
+            pattern covering every credential id whose ends fit
+            the text before the ``*`` and the text after it, with
+            a ``?`` in either text standing for exactly one
+            character. A spec may also carry ``expires_at``, a
             datetime or ISO 8601 string after which that client's
             token is answered 401, like an unknown token, on every
             state endpoint. A spec may also carry

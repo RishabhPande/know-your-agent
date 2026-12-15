@@ -42,9 +42,11 @@ identity: scoped, session-limited, and revocable.
   tokens shipped 2026-12-07, the credential registry
   shipped 2026-12-09, and the persistent credential
   registry shipped 2026-12-11, expiring registry
-  registrations shipped 2026-12-11, and glob credential
-  patterns shipped 2026-12-13 (see below). No candidate is
-  committed for the next loop yet.
+  registrations shipped 2026-12-11, glob credential
+  patterns shipped 2026-12-13, and single-character
+  wildcards in credential patterns shipped 2026-12-15
+  (see below). No candidate is committed for the next
+  loop yet.
 
 ## Shipped since v0.1
 - State endpoint authentication (DONE 2026-11-25: one optional
@@ -598,6 +600,30 @@ identity: scoped, session-limited, and revocable.
     Honest limits: patterns are single-wildcard globs, with
     no repeated wildcards and no character classes; and a
     token still encrypts nothing).
+29. Single-character wildcards in credential patterns
+    (DONE 2026-12-15: a ? in the text on either side of a
+    pattern's single * stands for exactly one character,
+    whatever it is, so cred-fleet-?-eu-* matches
+    cred-fleet-9-eu-1 and refuses cred-fleet-99-eu-1, a
+    fixed-width family no glob form could name; a pattern
+    must carry at least one literal character, so ?* joins
+    the bare * as a configuration error, on client specs,
+    on registry registrations, and on the
+    RemoteCredentialRegistry client; a ? in an entry with
+    no * is not a wildcard, the entry stays an exact id
+    and the ? is one of its literal characters; registry
+    coverage stays exact under three conditions together:
+    a holder character covers the entry character facing
+    it when it is a ? or the same literal, a holder
+    character reaching past the entry's fixed end faces
+    the entry's arbitrary middle run and must be a ?, and
+    the holder's fixed ends together may not be longer
+    than the entry's shortest matches; demo step 32; 20
+    new tests in tests/test_state_question_patterns.py,
+    607 total green. Honest limits: patterns carry one *
+    plus ? wildcards, with no repeated * and no character
+    classes, a ? inside a pattern can never name a literal
+    question mark, and a token still encrypts nothing).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)

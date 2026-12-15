@@ -70,6 +70,8 @@ EXPECTED_LINES = [
     "30. Expiring registry (prune expired): ACCEPTED (pruned)",
     "31. Glob patterns (machine token, cred-*-eu): revocation read back: REJECTED (revoked)",
     "31. Glob patterns (machine token revokes outside the pattern): REJECTED (forbidden)",
+    "32. Question-mark patterns (machine token, cred-fleet-?-eu-*): revocation read back: REJECTED (revoked)",
+    "32. Question-mark patterns (machine token revokes a two-character middle): REJECTED (forbidden)",
 ]
 
 

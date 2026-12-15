@@ -1121,5 +1121,47 @@ def main():
             "the pattern): REJECTED (forbidden)"
         )
 
+    # Single-character wildcards: a ? in a pattern's fixed ends
+    # stands for exactly one character, so this machine, holding
+    # cred-fleet-?-eu-*, acts on the one-character middle family
+    # only. It revokes cred-fleet-9-eu-1 and is refused on
+    # cred-fleet-99-eu-1, whose middle is one character too long.
+    question_clients = {
+        "question-machine": {
+            "token": "question-machine-token",
+            "scopes": ["read", "write"],
+            "credential_ids": ["cred-fleet-?-eu-*"],
+        },
+        "question-admin": {
+            "token": "question-admin-token",
+            "scopes": ["read", "write"],
+        },
+    }
+    question_backend = InProcessTransport(auth_clients=question_clients)
+    question_store = RemoteRevocationList(
+        transport=question_backend, auth_token="question-machine-token"
+    )
+    question_store.revoke("cred-fleet-9-eu-1", reason="reported stolen")
+    print(
+        "32. Question-mark patterns (machine token, "
+        "cred-fleet-?-eu-*): revocation read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if question_store.is_revoked("cred-fleet-9-eu-1")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        question_store.revoke("cred-fleet-99-eu-1", reason="reported stolen")
+        print(
+            "32. Question-mark patterns (machine token revokes "
+            "a two-character middle): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "32. Question-mark patterns (machine token revokes "
+            "a two-character middle): REJECTED (forbidden)"
+        )
+
 if __name__ == "__main__":
     main()

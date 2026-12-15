@@ -88,6 +88,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 30. Expiring registry (prune expired): ACCEPTED (pruned)
 31. Glob patterns (machine token, cred-*-eu): revocation read back: REJECTED (revoked)
 31. Glob patterns (machine token revokes outside the pattern): REJECTED (forbidden)
+32. Question-mark patterns (machine token, cred-fleet-?-eu-*): revocation read back: REJECTED (revoked)
+32. Question-mark patterns (machine token revokes a two-character middle): REJECTED (forbidden)
 ```
 
 Run the tests with:
@@ -779,8 +781,9 @@ honest limits remain for the registry itself: the file lock is
 an advisory lock on one machine's filesystem, so backend
 processes on different machines still need one backend process
 (or a shared filesystem) rather than a file each, and patterns
-are single-wildcard globs, with no repeated wildcards and no
-character classes.
+carry a single `*` plus `?` single-character wildcards in
+their fixed ends, with no repeated `*` and no character
+classes.
 
 Glob patterns close the prefix-only limit of the first pattern
 form. Keeping the wildcard count at one is what keeps the
@@ -793,6 +796,32 @@ pass on `cred-ab*-eu` and any matching exact id, but not
 step 31 gives a machine the pattern `cred-*-eu` and shows it
 revoking a matching credential and refused on one ending in
 `us`.
+
+Single-character wildcards close the fixed-width limit of the
+glob form. A `?` in the text on either side of a pattern's
+`*` stands for exactly one character, whatever it is, so
+`cred-fleet-?-eu-*` names the family whose region code is one
+character long and no other: it matches `cred-fleet-9-eu-1`
+and refuses `cred-fleet-99-eu-1`, a family no prefix, suffix,
+or both-ends pattern could separate from its one-character
+siblings without listing ids. A pattern must still carry at
+least one literal character, so `?*` is a configuration error
+next to the bare `*`. Coverage stays exact with `?` in play,
+under three conditions together: a holder character covers
+the entry character facing it when it is a `?` or the same
+literal, a holder character reaching past the entry's fixed
+end faces the entry's arbitrary middle run and so must be a
+`?`, and the holder's fixed ends together may not be longer
+than the entry's shortest matches. So a restricted
+administrator holding `cred-?9-*` can pass on `cred-a9-*` but
+not `cred-??-*`, whose character at the `9`'s place need not
+be a `9`. A `?` in an entry with no `*` is not a wildcard:
+the entry is an exact id and the `?` is one of its literal
+characters, so exact ids keep their meaning, and a `?`
+inside a pattern can never name a literal question mark.
+The demo's step 32 gives a machine the pattern
+`cred-fleet-?-eu-*` and shows it revoking a one-character
+middle credential and refused on a two-character one.
 
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The registry
@@ -1014,6 +1043,10 @@ Glob credential patterns shipped 2026-12-13: a pattern's
 single `*` may sit anywhere in the entry, so suffix families
 and both-ends families are nameable as well as prefixes, with
 registry coverage between patterns kept exact; demo step 31.
+Single-character wildcards shipped 2026-12-15: a `?` in a
+pattern's fixed ends stands for exactly one character, so
+fixed-width families are nameable too, with registry coverage
+kept exact under the three-condition rule; demo step 32.
 The next loop has no committed candidate yet.
 Production
 authentication and merchant integration remain outside this
