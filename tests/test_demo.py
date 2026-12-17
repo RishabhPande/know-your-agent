@@ -72,6 +72,8 @@ EXPECTED_LINES = [
     "31. Glob patterns (machine token revokes outside the pattern): REJECTED (forbidden)",
     "32. Question-mark patterns (machine token, cred-fleet-?-eu-*): revocation read back: REJECTED (revoked)",
     "32. Question-mark patterns (machine token revokes a two-character middle): REJECTED (forbidden)",
+    "33. Character classes (machine token, cred-fleet-[0-9]-eu-*): revocation read back: REJECTED (revoked)",
+    "33. Character classes (machine token revokes a letter middle): REJECTED (forbidden)",
 ]
 
 

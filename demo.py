@@ -1163,5 +1163,48 @@ def main():
             "a two-character middle): REJECTED (forbidden)"
         )
 
+    # Character classes: a [...] in a pattern's fixed ends
+    # stands for exactly one character from a named set, so
+    # this machine, holding cred-fleet-[0-9]-eu-*, acts on the
+    # digit region codes only. It revokes cred-fleet-9-eu-1
+    # and is refused on cred-fleet-x-eu-1, whose middle is a
+    # letter the ? form would have let through.
+    class_clients = {
+        "class-machine": {
+            "token": "class-machine-token",
+            "scopes": ["read", "write"],
+            "credential_ids": ["cred-fleet-[0-9]-eu-*"],
+        },
+        "class-admin": {
+            "token": "class-admin-token",
+            "scopes": ["read", "write"],
+        },
+    }
+    class_backend = InProcessTransport(auth_clients=class_clients)
+    class_store = RemoteRevocationList(
+        transport=class_backend, auth_token="class-machine-token"
+    )
+    class_store.revoke("cred-fleet-9-eu-1", reason="reported stolen")
+    print(
+        "33. Character classes (machine token, "
+        "cred-fleet-[0-9]-eu-*): revocation read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if class_store.is_revoked("cred-fleet-9-eu-1")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        class_store.revoke("cred-fleet-x-eu-1", reason="reported stolen")
+        print(
+            "33. Character classes (machine token revokes "
+            "a letter middle): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "33. Character classes (machine token revokes "
+            "a letter middle): REJECTED (forbidden)"
+        )
+
 if __name__ == "__main__":
     main()

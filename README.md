@@ -90,6 +90,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 31. Glob patterns (machine token revokes outside the pattern): REJECTED (forbidden)
 32. Question-mark patterns (machine token, cred-fleet-?-eu-*): revocation read back: REJECTED (revoked)
 32. Question-mark patterns (machine token revokes a two-character middle): REJECTED (forbidden)
+33. Character classes (machine token, cred-fleet-[0-9]-eu-*): revocation read back: REJECTED (revoked)
+33. Character classes (machine token revokes a letter middle): REJECTED (forbidden)
 ```
 
 Run the tests with:
@@ -781,9 +783,9 @@ honest limits remain for the registry itself: the file lock is
 an advisory lock on one machine's filesystem, so backend
 processes on different machines still need one backend process
 (or a shared filesystem) rather than a file each, and patterns
-carry a single `*` plus `?` single-character wildcards in
-their fixed ends, with no repeated `*` and no character
-classes.
+carry a single `*` plus `?` single-character wildcards and
+`[...]` character classes in their fixed ends, with no
+repeated `*`.
 
 Glob patterns close the prefix-only limit of the first pattern
 form. Keeping the wildcard count at one is what keeps the
@@ -822,6 +824,38 @@ inside a pattern can never name a literal question mark.
 The demo's step 32 gives a machine the pattern
 `cred-fleet-?-eu-*` and shows it revoking a one-character
 middle credential and refused on a two-character one.
+
+Character classes close the any-character limit of the `?`
+form. A `[...]` in the text on either side of a pattern's
+`*` stands for exactly one character from a named set: the
+brackets hold single characters and `lo-hi` ranges, and a
+leading `^` negates the set, so `cred-fleet-[0-9]-eu-*`
+matches `cred-fleet-9-eu-1` and refuses `cred-fleet-x-eu-1`,
+a family the `?` form could not separate from its letter
+siblings without listing ids, and `cred-[^0-9]-*` names the
+ids whose first character after the prefix is not a digit.
+A class counts as one character position, so the fixed ends
+keep their lengths, counted in tokens rather than source
+characters. A pattern must carry at least one literal
+character or one class, so `[0-9]*` passes while `?*` stays
+a configuration error. Coverage stays exact with classes in
+play: a class covers a literal it names, a positive class
+covers another by set inclusion, a negated class covers a
+positive one whose characters all sit outside its excluded
+set, and two negated classes compare in reverse, because
+complementing reverses inclusion. So a restricted
+administrator holding `cred-[0-9]-*` can pass on
+`cred-[3-5]-*` and `cred-7-*` but not `cred-[0-9a-z]-*`,
+whose letters sit outside the holder's digits. An empty,
+unterminated, or backwards class is a configuration error,
+a range may span at most 256 characters, and there is no
+escaping, so a class can never name a literal `]` and a
+pattern can never name a literal `[`. A `[` in an entry
+with no `*` is not a class: the entry is an exact id and
+the bracket is one of its literal characters. The demo's
+step 33 gives a machine the pattern `cred-fleet-[0-9]-eu-*`
+and shows it revoking a digit-middle credential and refused
+on a letter one.
 
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The registry
@@ -1047,6 +1081,11 @@ Single-character wildcards shipped 2026-12-15: a `?` in a
 pattern's fixed ends stands for exactly one character, so
 fixed-width families are nameable too, with registry coverage
 kept exact under the three-condition rule; demo step 32.
+Character classes shipped 2026-12-17: a `[...]` in a
+pattern's fixed ends stands for exactly one character from a
+named set of singles and ranges, negated with a leading `^`,
+so character-set families are nameable too, with registry
+coverage kept exact by the set-inclusion rules; demo step 33.
 The next loop has no committed candidate yet.
 Production
 authentication and merchant integration remain outside this

@@ -178,6 +178,29 @@ below relies on. A ``?`` in an entry with no ``*`` is not a
 wildcard: the entry is an exact id and the ``?`` is one of
 its literal characters, so exact ids keep their meaning.
 
+Character classes widen the fixed ends once more. A
+``[...]`` in the text on either side of the ``*`` stands for
+exactly one character from a named set: the brackets hold
+single characters and ``lo-hi`` ranges, and a leading ``^``
+negates the set, so ``cred-fleet-[0-9]-eu-*`` matches
+``cred-fleet-9-eu-1`` and refuses ``cred-fleet-x-eu-1``, a
+family the ``?`` form could not separate from its letter
+siblings without listing ids, and ``cred-[^0-9]-*`` names
+the ids whose first character after the prefix is not a
+digit. A class still counts as one character position, so
+the fixed ends keep their lengths, and coverage stays
+exact: a class covers a literal it names, a positive class
+covers another by set inclusion, a negated class covers a
+positive one whose characters all sit outside its excluded
+set, and two negated classes compare in reverse, because
+complementing reverses inclusion. An empty, unterminated,
+or backwards class is a configuration error, a range may
+span at most 256 characters, and there is no escaping, so a
+class can never name a literal ``]`` and a pattern can never
+name a literal ``[``. A ``[`` in an entry with no ``*`` is
+not a class: the entry is an exact id and the bracket is one
+of its literal characters.
+
 Expiring clients close the standing-token limit of the per-client
 map. A client spec may carry ``expires_at``, a datetime or an
 ISO 8601 string: once the current UTC time is past that moment,
@@ -298,10 +321,12 @@ survive because they are configuration, unless the backend is
 built with a ``registry_path`` (or a ``FileCredentialRegistry``
 from ``kya/shared.py``), which keeps registrations in a shared
 JSON file that survives the restart. Patterns carry a single
-``*`` plus any number of ``?`` single-character wildcards in
-their fixed ends, with no repeated ``*`` and no character
-classes, and a ``?`` inside a pattern can never name a literal
-question mark. This also covers only the state contract:
+``*`` plus any number of ``?`` single-character wildcards and
+``[...]`` character classes in their fixed ends, with no
+repeated ``*``, and a ``?`` inside a pattern can never name a
+literal question mark, a class can never name a literal
+``]``, and a pattern can never name a literal ``[``. This
+also covers only the state contract:
 the demo service's other
 endpoints, including ``/revoke``, stay unauthenticated, because
 they are a local demo surface, not a deployment API.
@@ -675,6 +700,86 @@ def _client_spec_for_token(clients, authorization):
     return None
 
 
+_MAX_CLASS_CHARS = 256
+
+
+def _parse_class(segment, start):
+    """Parse one ``[...]`` class at ``start`` in a pattern segment.
+
+    Returns (token, next_index) where the token is
+    ``("class", negated, chars)`` with ``chars`` a frozenset of
+    the characters the class names, or None when the class is
+    malformed. The text between the brackets is a list of single
+    characters and ``lo-hi`` ranges, with an optional leading
+    ``^`` negating the set: ``[0-9]`` names the digits, ``[a-cx]``
+    names a, b, c, and x, and ``[^0-9]`` names every character
+    that is not a digit. A ``-`` at either end of the list is a
+    literal dash, a range whose end sorts before its start is
+    malformed, and a range may span at most ``_MAX_CLASS_CHARS``
+    characters, so a class always expands to a finite set a
+    caller can reason about. An empty class (``[]`` or ``[^]``),
+    an unterminated ``[``, and a ``]`` can never appear inside a
+    class: there is no escaping, so a class can never name a
+    literal ``]``.
+    """
+    end = segment.find("]", start + 1)
+    if end == -1:
+        return None
+    body = segment[start + 1:end]
+    negated = body.startswith("^")
+    if negated:
+        body = body[1:]
+    if not body:
+        return None
+    chars = set()
+    index = 0
+    while index < len(body):
+        if index + 2 < len(body) and body[index + 1] == "-":
+            lo, hi = body[index], body[index + 2]
+            if ord(hi) < ord(lo) or ord(hi) - ord(lo) + 1 > _MAX_CLASS_CHARS:
+                return None
+            chars.update(
+                chr(code) for code in range(ord(lo), ord(hi) + 1)
+            )
+            index += 3
+        else:
+            chars.add(body[index])
+            index += 1
+    if len(chars) > _MAX_CLASS_CHARS:
+        return None
+    return ("class", negated, frozenset(chars)), end + 1
+
+
+def _parse_segment(segment):
+    """Tokenize one fixed end of a glob pattern, or None if bad.
+
+    Each token matches exactly one character of a credential id:
+    ``("lit", char)`` matches only itself, ``("any", None)`` (a
+    ``?``) matches any single character, and a ``("class", ...)``
+    token from ``_parse_class`` matches the characters its
+    brackets name. A ``[`` always opens a class in a pattern, so
+    a malformed class makes the whole segment malformed, and a
+    pattern can never name a literal ``[``.
+    """
+    tokens = []
+    index = 0
+    while index < len(segment):
+        char = segment[index]
+        if char == "[":
+            parsed = _parse_class(segment, index)
+            if parsed is None:
+                return None
+            token, index = parsed
+            tokens.append(token)
+        elif char == "?":
+            tokens.append(("any", None))
+            index += 1
+        else:
+            tokens.append(("lit", char))
+            index += 1
+    return tokens
+
+
 def _valid_credential_id_entry(item):
     """True when one ``credential_ids`` entry is well formed.
 
@@ -682,38 +787,62 @@ def _valid_credential_id_entry(item):
     without a ``*``) or a glob pattern: a single ``*`` anywhere
     in the entry, standing for any run of characters, including
     an empty one, with ``?`` in the text on either side standing
-    for exactly one character, whatever it is. A pattern must
-    carry at least one literal character (a character that is
-    neither ``*`` nor ``?``), so a bare ``*`` and a pattern of
-    wildcards alone, like ``?*``, are both rejected: a pattern
-    can never silently match every credential, or nearly every
-    one. More than one ``*`` is rejected too, so pattern
-    coverage stays decidable for the registry rules. A ``?``
-    in an entry without a ``*`` is not a wildcard at all: the
-    entry is an exact id and the ``?`` is a literal character
-    of that id.
+    for exactly one character, whatever it is, and ``[...]`` in
+    that text standing for exactly one character from a named
+    set (see ``_parse_class``). A pattern must carry at least
+    one literal character or one character class, so a bare
+    ``*`` and a pattern of wildcards alone, like ``?*``, are
+    both rejected: a pattern can never silently match every
+    credential, or nearly every one. More than one ``*`` is
+    rejected too, so pattern coverage stays decidable for the
+    registry rules. A ``?`` or a ``[`` in an entry without a
+    ``*`` is not a wildcard at all: the entry is an exact id
+    and those characters are literal characters of that id.
     """
     if not isinstance(item, str) or not item:
         return False
     if "*" not in item:
         return True
-    return item.count("*") == 1 and any(
-        char not in "*?" for char in item
-    )
+    if item.count("*") != 1:
+        return False
+    prefix, suffix = item.split("*")
+    tokens = []
+    for segment in (prefix, suffix):
+        parsed = _parse_segment(segment)
+        if parsed is None:
+            return False
+        tokens.extend(parsed)
+    return any(token[0] in ("lit", "class") for token in tokens)
+
+
+def _token_matches(token, char):
+    """True when one pattern token matches one character."""
+    kind, value = token[0], token[1]
+    if kind == "any":
+        return True
+    if kind == "lit":
+        return value == char
+    negated, chars = value, token[2]
+    return (char in chars) != negated
 
 
 def _segment_matches(segment, text):
     """True when a pattern segment matches the same-length text.
 
-    Each character of the segment must equal the character
-    facing it, except a ``?``, which matches any single
-    character. The two must have the same length: a ``?``
-    stands for exactly one character, never for none and
-    never for a run.
+    The segment is tokenized (see ``_parse_segment``) and each
+    token must match the character facing it: a literal matches
+    only itself, a ``?`` matches any single character, and a
+    ``[...]`` class matches the characters it names. The text
+    must hold exactly one character per token: every token
+    stands for exactly one character, never for none and never
+    for a run. A malformed segment matches nothing.
     """
-    return len(segment) == len(text) and all(
-        token == "?" or token == char
-        for token, char in zip(segment, text)
+    tokens = _parse_segment(segment)
+    if tokens is None:
+        return False
+    return len(tokens) == len(text) and all(
+        _token_matches(token, char)
+        for token, char in zip(tokens, text)
     )
 
 
@@ -730,7 +859,13 @@ def _credential_entry_matches(entry, credential_id):
     matches any single character in its place, so
     ``cred-fleet-?-eu-*`` matches ``cred-fleet-9-eu-1`` but not
     ``cred-fleet-99-eu-1``, whose middle is one character too
-    long for the pattern's fixed ends. The ``*`` may stand
+    long for the pattern's fixed ends. A ``[...]`` class in
+    either text matches the one character it names at its
+    place, so ``cred-fleet-[0-9]-eu-*`` matches
+    ``cred-fleet-9-eu-1`` but not ``cred-fleet-x-eu-1``. The
+    fixed ends are counted in tokens, not source characters,
+    because a class is several source characters standing for
+    one character of the id. The ``*`` may stand
     for an empty run, so ``cred-fleet-*`` also matches the
     id ``cred-fleet-`` itself, exactly as it did when it was
     prefix-only.
@@ -740,11 +875,26 @@ def _credential_entry_matches(entry, credential_id):
     if "*" not in entry:
         return entry == credential_id
     prefix, suffix = entry.split("*")
+    prefix_tokens = _parse_segment(prefix)
+    suffix_tokens = _parse_segment(suffix)
+    if prefix_tokens is None or suffix_tokens is None:
+        return False
     return (
-        len(credential_id) >= len(prefix) + len(suffix)
-        and _segment_matches(prefix, credential_id[: len(prefix)])
-        and _segment_matches(
-            suffix, credential_id[len(credential_id) - len(suffix):]
+        len(credential_id) >= len(prefix_tokens) + len(suffix_tokens)
+        and all(
+            _token_matches(token, char)
+            for token, char in zip(
+                prefix_tokens, credential_id[: len(prefix_tokens)]
+            )
+        )
+        and all(
+            _token_matches(token, char)
+            for token, char in zip(
+                suffix_tokens,
+                credential_id[
+                    len(credential_id) - len(suffix_tokens):
+                ],
+            )
         )
     )
 
@@ -1136,15 +1286,61 @@ class CredentialRegistry:
         return cls.from_dict(data)
 
 
+def _class_covers(holder, entry):
+    """True when one character class's language holds another's.
+
+    Both arguments are ``(negated, chars)`` pairs. Two positive
+    classes compare by set inclusion. A negated holder covers a
+    positive entry exactly when the entry's characters all sit
+    outside the holder's excluded set. A positive holder never
+    covers a negated entry, whose language runs over every
+    character outside a finite set. Two negated classes compare
+    in reverse: the holder's excluded set must sit inside the
+    entry's, because complementing reverses inclusion.
+    """
+    holder_negated, holder_chars = holder
+    entry_negated, entry_chars = entry
+    if not holder_negated and not entry_negated:
+        return entry_chars <= holder_chars
+    if holder_negated and not entry_negated:
+        return not (entry_chars & holder_chars)
+    if not holder_negated and entry_negated:
+        return False
+    return holder_chars <= entry_chars
+
+
 def _token_covers(holder_token, entry_token):
-    """True when one pattern character accepts another's matches.
+    """True when one pattern token accepts another's matches.
 
     A ``?`` accepts every character, so it covers any token.
-    A literal character covers only itself: in particular it
-    does not cover an entry ``?``, whose matches range over
-    every character.
+    A literal covers only itself, and a positive class naming
+    exactly that one character: in particular a literal does
+    not cover an entry ``?``, whose matches range over every
+    character. A class covers a literal it names (or, when
+    negated, one it does not exclude), never covers a ``?``
+    (no class is universal: an empty class is malformed, so
+    even a negated class excludes at least one character), and
+    covers another class by the set rules in ``_class_covers``.
     """
-    return holder_token == "?" or holder_token == entry_token
+    holder_kind, entry_kind = holder_token[0], entry_token[0]
+    if holder_kind == "any":
+        return True
+    if entry_kind == "any":
+        return False
+    if holder_kind == "lit":
+        if entry_kind == "lit":
+            return holder_token[1] == entry_token[1]
+        negated, chars = entry_token[1], entry_token[2]
+        return (
+            not negated
+            and chars == {holder_token[1]}
+        )
+    if entry_kind == "lit":
+        return _token_matches(holder_token, entry_token[1])
+    return _class_covers(
+        (holder_token[1], holder_token[2]),
+        (entry_token[1], entry_token[2]),
+    )
 
 
 def _entry_covers(holder_entry, entry):
@@ -1157,21 +1353,27 @@ def _entry_covers(holder_entry, entry):
     is exact under three conditions together. First, the
     holder's fixed ends must fit inside the entry's shortest
     matches: the holder's prefix and suffix lengths together
-    may not exceed the entry's. Second, every holder prefix
-    character must cover the entry character facing it, where
-    the holder reaches past the entry's prefix its character
-    faces the entry's arbitrary middle run and must be a
-    ``?``. Third, the same from the other end for the
-    suffixes. Any pattern failing a condition has a match the
-    holder rejects: a too-short one, or one whose character
-    at the failing place the holder's literal refuses. So a
-    fleet administrator holding ``cred-fleet-*`` can pass on
+    may not exceed the entry's, with lengths counted in
+    tokens, since a character class is one token standing
+    for one character. Second, every holder prefix token
+    must cover the entry token facing it, where the holder
+    reaches past the entry's prefix its token faces the
+    entry's arbitrary middle run and must be a ``?`` (no
+    class is universal, so no class can stand there). Third,
+    the same from the other end for the suffixes. Any pattern
+    failing a condition has a match the holder rejects: a
+    too-short one, or one whose character at the failing
+    place the holder's token refuses. So a fleet
+    administrator holding ``cred-fleet-*`` can pass on
     ``cred-fleet-eu-*``, but not ``cred-*`` or a sibling
     prefix, a holder of ``cred-*-eu`` can pass on
     ``cred-ab*-eu`` but not ``cred-fleet-*``, whose matches
-    need not end in ``eu``, and a holder of ``cred-?9-*``
-    can pass on ``cred-a9-*`` but not ``cred-??-*``, whose
-    character at the ``9``'s place need not be a ``9``.
+    need not end in ``eu``, a holder of ``cred-?9-*`` can
+    pass on ``cred-a9-*`` but not ``cred-??-*``, whose
+    character at the ``9``'s place need not be a ``9``, and
+    a holder of ``cred-[0-9]-*`` can pass on ``cred-[3-5]-*``
+    and ``cred-7-*`` but not ``cred-[0-9a-z]-*``, whose
+    letters sit outside the holder's digits.
     """
     if not isinstance(holder_entry, str) or not isinstance(entry, str):
         return False
@@ -1181,6 +1383,12 @@ def _entry_covers(holder_entry, entry):
         return _credential_entry_matches(holder_entry, entry)
     holder_prefix, holder_suffix = holder_entry.split("*")
     entry_prefix, entry_suffix = entry.split("*")
+    holder_prefix = _parse_segment(holder_prefix)
+    holder_suffix = _parse_segment(holder_suffix)
+    entry_prefix = _parse_segment(entry_prefix)
+    entry_suffix = _parse_segment(entry_suffix)
+    if None in (holder_prefix, holder_suffix, entry_prefix, entry_suffix):
+        return False
     if len(holder_prefix) + len(holder_suffix) > len(
         entry_prefix
     ) + len(entry_suffix):
@@ -1189,7 +1397,7 @@ def _entry_covers(holder_entry, entry):
         if index < len(entry_prefix):
             if not _token_covers(token, entry_prefix[index]):
                 return False
-        elif token != "?":
+        elif token[0] != "any":
             return False
     for offset, token in enumerate(reversed(holder_suffix)):
         if offset < len(entry_suffix):
@@ -1197,7 +1405,7 @@ def _entry_covers(holder_entry, entry):
                 token, entry_suffix[len(entry_suffix) - 1 - offset]
             ):
                 return False
-        elif token != "?":
+        elif token[0] != "any":
             return False
     return True
 
