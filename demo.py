@@ -1206,5 +1206,50 @@ def main():
             "a letter middle): REJECTED (forbidden)"
         )
 
+    # Escaped literals: the pattern language's own characters
+    # used to be unnameable as literals, so a family whose ids
+    # carry a literal star could not be named at all. A
+    # backslash now escapes the next character, so this
+    # machine, holding cred-\*-*, acts on the ids with a
+    # literal star after the prefix only. It revokes cred-*-1
+    # and is refused on cred-x-1, whose middle is an ordinary
+    # character the escaped star does not name.
+    escape_clients = {
+        "escape-machine": {
+            "token": "escape-machine-token",
+            "scopes": ["read", "write"],
+            "credential_ids": [r"cred-\*-*"],
+        },
+        "escape-admin": {
+            "token": "escape-admin-token",
+            "scopes": ["read", "write"],
+        },
+    }
+    escape_backend = InProcessTransport(auth_clients=escape_clients)
+    escape_store = RemoteRevocationList(
+        transport=escape_backend, auth_token="escape-machine-token"
+    )
+    escape_store.revoke("cred-*-1", reason="reported stolen")
+    print(
+        "34. Escaped literals (machine token, "
+        "cred-\\*-*): revocation read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if escape_store.is_revoked("cred-*-1")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        escape_store.revoke("cred-x-1", reason="reported stolen")
+        print(
+            "34. Escaped literals (machine token revokes "
+            "a non-star middle): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "34. Escaped literals (machine token revokes "
+            "a non-star middle): REJECTED (forbidden)"
+        )
+
 if __name__ == "__main__":
     main()

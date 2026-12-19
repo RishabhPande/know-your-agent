@@ -45,9 +45,10 @@ identity: scoped, session-limited, and revocable.
   registrations shipped 2026-12-11, glob credential
   patterns shipped 2026-12-13, single-character
   wildcards in credential patterns shipped 2026-12-15,
-  and character classes in credential patterns shipped
-  2026-12-17 (see below). No candidate is committed for
-  the next loop yet.
+  character classes in credential patterns shipped
+  2026-12-17, and escaped literals in credential patterns
+  shipped 2026-12-19 (see below). No candidate is committed
+  for the next loop yet.
 
 ## Shipped since v0.1
 - State endpoint authentication (DONE 2026-11-25: one optional
@@ -656,11 +657,46 @@ identity: scoped, session-limited, and revocable.
     token can face an entry's arbitrary middle run;
     demo step 33; 27 new tests in
     tests/test_state_class_patterns.py, 634 total green.
-    Honest limits: patterns carry one * plus ? wildcards
-    and classes, with no repeated *, no escaping, so a
-    class can never name a literal ] and a pattern can
-    never name a literal [, and a token still encrypts
-    nothing).
+    Honest limits at the time: patterns carry one * plus
+    ? wildcards and classes, with no repeated *, no
+    escaping, so a class can never name a literal ] and a
+    pattern can never name a literal [; the escaping
+    limit is closed by item 31 below. A token still
+    encrypts nothing).
+31. Escaped literals in credential patterns
+    (DONE 2026-12-19: a backslash in a pattern's fixed
+    ends escapes the character after it into a plain
+    literal, so cred-\*-* matches cred-*-1 and refuses
+    cred-x-1, cred-\?-eu-* names a literal question mark,
+    cred-\[-* a literal bracket, and cred-\\-* a literal
+    backslash, families no earlier form could name; inside
+    a class the same rule applies, so [\]] names a literal
+    closing bracket, [a\-z] names a literal dash instead
+    of the a-to-z range, and an escaped caret does not
+    negate the set, while an escaped character may still
+    serve as a range endpoint; an escaped star is not the
+    wildcard and a star inside a terminated class is a
+    class character, so only the one unescaped,
+    unbracketed * splits a pattern, and a star inside a
+    class that never closes is still read as the wildcard,
+    so that malformed entry is rejected as a pattern
+    rather than slipping through as an exact id; a
+    trailing backslash is a configuration error, on client
+    specs, on registry registrations, and on the
+    RemoteCredentialRegistry client; an escaped literal
+    counts as a literal toward the rule that a pattern
+    must carry one, so \** passes while ?* stays a
+    configuration error; a backslash in an entry with no
+    wildcard * is not an escape, the entry stays an exact
+    id and the backslash is one of its literal characters;
+    registry coverage stays exact for free, because an
+    escaped character is an ordinary literal token, so a
+    holder of cred-\*-* can pass on cred-\*-eu-* but not
+    cred-?-*; demo step 34; 27 new tests in
+    tests/test_state_escape_patterns.py, 661 total green.
+    Honest limits: patterns still carry one wildcard *
+    plus ? wildcards and classes, with no repeated
+    wildcard *, and a token still encrypts nothing).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)

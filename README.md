@@ -92,6 +92,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 32. Question-mark patterns (machine token revokes a two-character middle): REJECTED (forbidden)
 33. Character classes (machine token, cred-fleet-[0-9]-eu-*): revocation read back: REJECTED (revoked)
 33. Character classes (machine token revokes a letter middle): REJECTED (forbidden)
+34. Escaped literals (machine token, cred-\*-*): revocation read back: REJECTED (revoked)
+34. Escaped literals (machine token revokes a non-star middle): REJECTED (forbidden)
 ```
 
 Run the tests with:
@@ -848,14 +850,39 @@ administrator holding `cred-[0-9]-*` can pass on
 `cred-[3-5]-*` and `cred-7-*` but not `cred-[0-9a-z]-*`,
 whose letters sit outside the holder's digits. An empty,
 unterminated, or backwards class is a configuration error,
-a range may span at most 256 characters, and there is no
-escaping, so a class can never name a literal `]` and a
-pattern can never name a literal `[`. A `[` in an entry
+and a range may span at most 256 characters. A `[` in an entry
 with no `*` is not a class: the entry is an exact id and
 the bracket is one of its literal characters. The demo's
 step 33 gives a machine the pattern `cred-fleet-[0-9]-eu-*`
 and shows it revoking a digit-middle credential and refused
 on a letter one.
+
+Escaped literals close the no-escaping limit of the class
+form. A backslash in a pattern's fixed ends escapes the
+character after it into a plain literal, so a pattern can
+name the characters the pattern language itself uses:
+`cred-\*-*` matches the ids that carry a literal star after
+the prefix, `cred-\?-eu-*` a literal question mark,
+`cred-\[-*` a literal bracket, and `cred-\\-*` a literal
+backslash. Inside a class the same rule applies, so `[\]]`
+names a literal closing bracket, `[a\-z]` names a literal
+dash instead of a range, and an escaped caret does not
+negate the set. An escaped star is not the wildcard, and a
+star inside a class is a class character, so only the one
+unescaped, unbracketed `*` splits a pattern, and a trailing
+backslash is a configuration error. An escaped literal
+counts as a literal toward the rule that a pattern must
+carry one, so `\**` passes while `?*` still fails. Coverage
+stays exact for free, because an escaped character is an
+ordinary literal token: a holder of `cred-\*-*` can pass on
+`cred-\*-eu-*` but not `cred-?-*`, whose question mark also
+admits characters that are not stars. A backslash in an
+entry with no wildcard `*` is not an escape at all: the
+entry is an exact id and the backslash is one of its literal
+characters, exactly as `?` and `[` already were. The demo's
+step 34 gives a machine the pattern `cred-\*-*` and shows it
+revoking a literal-star credential and refused on an
+ordinary one.
 
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The registry
@@ -1086,6 +1113,13 @@ pattern's fixed ends stands for exactly one character from a
 named set of singles and ranges, negated with a leading `^`,
 so character-set families are nameable too, with registry
 coverage kept exact by the set-inclusion rules; demo step 33.
+Escaped literals shipped 2026-12-19: a backslash in a
+pattern's fixed ends escapes the next character into a
+literal, inside a class as well as outside one, so the
+pattern language's own characters are nameable literally
+and only one unescaped, unbracketed `*` splits a pattern,
+with registry coverage kept exact because an escaped
+character is an ordinary literal token; demo step 34.
 The next loop has no committed candidate yet.
 Production
 authentication and merchant integration remain outside this

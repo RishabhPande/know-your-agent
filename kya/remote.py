@@ -194,12 +194,32 @@ covers another by set inclusion, a negated class covers a
 positive one whose characters all sit outside its excluded
 set, and two negated classes compare in reverse, because
 complementing reverses inclusion. An empty, unterminated,
-or backwards class is a configuration error, a range may
-span at most 256 characters, and there is no escaping, so a
-class can never name a literal ``]`` and a pattern can never
-name a literal ``[``. A ``[`` in an entry with no ``*`` is
-not a class: the entry is an exact id and the bracket is one
-of its literal characters.
+or backwards class is a configuration error, and a range may
+span at most 256 characters. A ``[`` in an entry with no
+``*`` is not a class: the entry is an exact id and the bracket
+is one of its literal characters.
+
+Escaped literals close the no-escaping limit of the class
+form. A backslash in a pattern's fixed ends escapes the
+character after it into a plain literal, so a pattern can
+name the characters the pattern language itself uses:
+``cred-\\*-*`` matches the ids that carry a literal star
+after the prefix, ``cred-\\?-eu-*`` a literal question mark,
+``cred-\\[-*`` a literal bracket, and ``cred-\\\\-*`` a
+literal backslash. Inside a class the same rule applies, so
+``[\\]]`` names a literal closing bracket, ``[a\\-z]`` names
+a literal dash instead of a range, and an escaped caret does
+not negate the set. An escaped star is not the wildcard, and
+a star inside a class is a class character, so only the one
+unescaped, unbracketed ``*`` splits a pattern. A trailing
+backslash with nothing after it is a configuration error.
+Coverage stays exact for free: an escaped character is an
+ordinary literal token, so a holder of ``cred-\\*-*`` can
+pass on ``cred-\\*-eu-*`` but not ``cred-?-*``, whose question
+mark also admits characters that are not stars. A backslash
+in an entry with no wildcard ``*`` is not an escape at all:
+the entry is an exact id and the backslash is one of its
+literal characters, exactly as ``?`` and ``[`` already were.
 
 Expiring clients close the standing-token limit of the per-client
 map. A client spec may carry ``expires_at``, a datetime or an
@@ -321,11 +341,12 @@ survive because they are configuration, unless the backend is
 built with a ``registry_path`` (or a ``FileCredentialRegistry``
 from ``kya/shared.py``), which keeps registrations in a shared
 JSON file that survives the restart. Patterns carry a single
-``*`` plus any number of ``?`` single-character wildcards and
-``[...]`` character classes in their fixed ends, with no
-repeated ``*``, and a ``?`` inside a pattern can never name a
-literal question mark, a class can never name a literal
-``]``, and a pattern can never name a literal ``[``. This
+wildcard ``*`` plus any number of ``?`` single-character
+wildcards and ``[...]`` character classes in their fixed
+ends, with no repeated wildcard ``*``, and a backslash
+escapes the character after it into a literal, inside a
+class as well as outside one, so the special characters can
+all be named literally. This
 also covers only the state contract:
 the demo service's other
 endpoints, including ``/revoke``, stay unauthenticated, because
@@ -703,6 +724,51 @@ def _client_spec_for_token(clients, authorization):
 _MAX_CLASS_CHARS = 256
 
 
+def _star_positions(entry):
+    """The indexes of the wildcard ``*`` characters in an entry.
+
+    A ``*`` is a wildcard only when it is neither escaped with a
+    backslash nor inside a ``[...]`` character class. An escaped
+    star (``\\*``) is a literal star character, and a star inside
+    a class names the star as one of the class characters. Every
+    other character is skipped the way the pattern parser reads
+    it, so an escaped character never opens a class and an
+    escaped ``]`` never closes one.
+    """
+    positions, _in_class = _scan_stars(entry)
+    return positions
+
+
+def _scan_stars(entry):
+    """Scan an entry for wildcard stars and class termination.
+
+    Returns (positions, in_class): the wildcard ``*`` indexes
+    (see ``_star_positions``) and whether the scan ends inside
+    an unterminated class. Validation uses the second value: a
+    star inside a class that never closes was counted as the
+    wildcard before classes could hold stars at all, and it
+    still makes the entry a (malformed) pattern rather than an
+    exact id.
+    """
+    positions = []
+    index = 0
+    in_class = False
+    while index < len(entry):
+        char = entry[index]
+        if char == "\\":
+            index += 2
+            continue
+        if in_class:
+            if char == "]":
+                in_class = False
+        elif char == "[":
+            in_class = True
+        elif char == "*":
+            positions.append(index)
+        index += 1
+    return positions, in_class
+
+
 def _parse_class(segment, start):
     """Parse one ``[...]`` class at ``start`` in a pattern segment.
 
@@ -717,25 +783,52 @@ def _parse_class(segment, start):
     literal dash, a range whose end sorts before its start is
     malformed, and a range may span at most ``_MAX_CLASS_CHARS``
     characters, so a class always expands to a finite set a
-    caller can reason about. An empty class (``[]`` or ``[^]``),
-    an unterminated ``[``, and a ``]`` can never appear inside a
-    class: there is no escaping, so a class can never name a
-    literal ``]``.
+    caller can reason about. An empty class (``[]`` or ``[^]``)
+    and an unterminated ``[`` are malformed. A backslash inside
+    the brackets escapes the character after it, so ``[\\]]``
+    names a literal ``]``, ``[a\\-z]`` names a, a literal dash,
+    and z instead of the a-to-z range, and ``[\\^0]`` names a
+    literal caret and zero instead of negating the set. An
+    escaped character may still serve as a range endpoint, and
+    a backslash with no character after it is malformed.
     """
-    end = segment.find("]", start + 1)
+    end = -1
+    scan = start + 1
+    while scan < len(segment):
+        if segment[scan] == "\\":
+            scan += 2
+            continue
+        if segment[scan] == "]":
+            end = scan
+            break
+        scan += 1
     if end == -1:
         return None
     body = segment[start + 1:end]
-    negated = body.startswith("^")
+    items = []
+    index = 0
+    while index < len(body):
+        if body[index] == "\\":
+            if index + 1 >= len(body):
+                return None
+            items.append((body[index + 1], True))
+            index += 2
+        else:
+            items.append((body[index], False))
+            index += 1
+    negated = bool(items) and items[0] == ("^", False)
     if negated:
-        body = body[1:]
-    if not body:
+        items = items[1:]
+    if not items:
         return None
     chars = set()
     index = 0
-    while index < len(body):
-        if index + 2 < len(body) and body[index + 1] == "-":
-            lo, hi = body[index], body[index + 2]
+    while index < len(items):
+        if (
+            index + 2 < len(items)
+            and items[index + 1] == ("-", False)
+        ):
+            lo, hi = items[index][0], items[index + 2][0]
             if ord(hi) < ord(lo) or ord(hi) - ord(lo) + 1 > _MAX_CLASS_CHARS:
                 return None
             chars.update(
@@ -743,7 +836,7 @@ def _parse_class(segment, start):
             )
             index += 3
         else:
-            chars.add(body[index])
+            chars.add(items[index][0])
             index += 1
     if len(chars) > _MAX_CLASS_CHARS:
         return None
@@ -757,15 +850,24 @@ def _parse_segment(segment):
     ``("lit", char)`` matches only itself, ``("any", None)`` (a
     ``?``) matches any single character, and a ``("class", ...)``
     token from ``_parse_class`` matches the characters its
-    brackets name. A ``[`` always opens a class in a pattern, so
-    a malformed class makes the whole segment malformed, and a
-    pattern can never name a literal ``[``.
+    brackets name. An unescaped ``[`` always opens a class in a
+    pattern, so a malformed class makes the whole segment
+    malformed. A backslash escapes the character after it into
+    a plain literal token, so ``\\[`` names a literal ``[``,
+    ``\\*`` a literal star, ``\\?`` a literal question mark,
+    and ``\\\\`` a literal backslash; a backslash with no
+    character after it makes the whole segment malformed.
     """
     tokens = []
     index = 0
     while index < len(segment):
         char = segment[index]
-        if char == "[":
+        if char == "\\":
+            if index + 1 >= len(segment):
+                return None
+            tokens.append(("lit", segment[index + 1]))
+            index += 2
+        elif char == "[":
             parsed = _parse_class(segment, index)
             if parsed is None:
                 return None
@@ -784,28 +886,44 @@ def _valid_credential_id_entry(item):
     """True when one ``credential_ids`` entry is well formed.
 
     An entry is an exact credential id (any non-empty string
-    without a ``*``) or a glob pattern: a single ``*`` anywhere
-    in the entry, standing for any run of characters, including
-    an empty one, with ``?`` in the text on either side standing
-    for exactly one character, whatever it is, and ``[...]`` in
-    that text standing for exactly one character from a named
-    set (see ``_parse_class``). A pattern must carry at least
-    one literal character or one character class, so a bare
-    ``*`` and a pattern of wildcards alone, like ``?*``, are
-    both rejected: a pattern can never silently match every
-    credential, or nearly every one. More than one ``*`` is
-    rejected too, so pattern coverage stays decidable for the
-    registry rules. A ``?`` or a ``[`` in an entry without a
-    ``*`` is not a wildcard at all: the entry is an exact id
-    and those characters are literal characters of that id.
+    without a wildcard ``*``) or a glob pattern: a single
+    wildcard ``*`` anywhere in the entry, standing for any run
+    of characters, including an empty one, with ``?`` in the
+    text on either side standing for exactly one character,
+    whatever it is, and ``[...]`` in that text standing for
+    exactly one character from a named set (see
+    ``_parse_class``). A backslash in a pattern escapes the
+    character after it into a literal, so ``\\*`` is a literal
+    star rather than the wildcard, ``\\?`` and ``\\[`` name a
+    literal question mark and bracket, and a star inside a
+    class is a class character rather than the wildcard. A
+    pattern must carry at least one literal character or one
+    character class, so a bare ``*`` and a pattern of wildcards
+    alone, like ``?*``, are both rejected: a pattern can never
+    silently match every credential, or nearly every one. An
+    escaped literal counts toward that rule, so ``\\**`` is a
+    pattern whose fixed end is one literal star. More than one
+    wildcard ``*`` is rejected too, so pattern coverage stays
+    decidable for the registry rules. A ``?``, a ``[``, or a
+    backslash in an entry without a wildcard ``*`` is not
+    special at all: the entry is an exact id and those
+    characters are literal characters of that id.
     """
     if not isinstance(item, str) or not item:
         return False
-    if "*" not in item:
+    stars, in_class = _scan_stars(item)
+    if in_class and "*" in item:
+        # A class that never closes: the stars inside it are
+        # read as wildcards, as they were before a class could
+        # hold a star, so the entry is judged as a pattern and
+        # its malformed class is rejected by the segment parse
+        # below instead of slipping through as an exact id.
+        stars = [index for index, char in enumerate(item) if char == "*"]
+    if not stars:
         return True
-    if item.count("*") != 1:
+    if len(stars) != 1:
         return False
-    prefix, suffix = item.split("*")
+    prefix, suffix = item[:stars[0]], item[stars[0] + 1:]
     tokens = []
     for segment in (prefix, suffix):
         parsed = _parse_segment(segment)
@@ -865,16 +983,23 @@ def _credential_entry_matches(entry, credential_id):
     ``cred-fleet-9-eu-1`` but not ``cred-fleet-x-eu-1``. The
     fixed ends are counted in tokens, not source characters,
     because a class is several source characters standing for
-    one character of the id. The ``*`` may stand
+    one character of the id, and an escaped character is two
+    source characters standing for one literal character of
+    the id: ``cred-\\*-*`` matches ``cred-*-1`` but not
+    ``cred-x-1``, because its first fixed character is a
+    literal star. The wildcard ``*`` may stand
     for an empty run, so ``cred-fleet-*`` also matches the
     id ``cred-fleet-`` itself, exactly as it did when it was
     prefix-only.
     """
     if not isinstance(entry, str) or not isinstance(credential_id, str):
         return False
-    if "*" not in entry:
+    stars = _star_positions(entry)
+    if not stars:
         return entry == credential_id
-    prefix, suffix = entry.split("*")
+    if len(stars) != 1:
+        return False
+    prefix, suffix = entry[:stars[0]], entry[stars[0] + 1:]
     prefix_tokens = _parse_segment(prefix)
     suffix_tokens = _parse_segment(suffix)
     if prefix_tokens is None or suffix_tokens is None:
@@ -1373,16 +1498,26 @@ def _entry_covers(holder_entry, entry):
     character at the ``9``'s place need not be a ``9``, and
     a holder of ``cred-[0-9]-*`` can pass on ``cred-[3-5]-*``
     and ``cred-7-*`` but not ``cred-[0-9a-z]-*``, whose
-    letters sit outside the holder's digits.
+    letters sit outside the holder's digits, and a holder of
+    ``cred-\\*-*`` can pass on ``cred-\\*-eu-*``, because an
+    escaped star is an ordinary literal token on both sides.
     """
     if not isinstance(holder_entry, str) or not isinstance(entry, str):
         return False
-    if "*" not in holder_entry:
+    holder_stars = _star_positions(holder_entry)
+    if not holder_stars:
         return holder_entry == entry
-    if "*" not in entry:
+    if len(holder_stars) != 1:
+        return False
+    entry_stars = _star_positions(entry)
+    if not entry_stars:
         return _credential_entry_matches(holder_entry, entry)
-    holder_prefix, holder_suffix = holder_entry.split("*")
-    entry_prefix, entry_suffix = entry.split("*")
+    if len(entry_stars) != 1:
+        return False
+    holder_prefix = holder_entry[:holder_stars[0]]
+    holder_suffix = holder_entry[holder_stars[0] + 1:]
+    entry_prefix = entry[:entry_stars[0]]
+    entry_suffix = entry[entry_stars[0] + 1:]
     holder_prefix = _parse_segment(holder_prefix)
     holder_suffix = _parse_segment(holder_suffix)
     entry_prefix = _parse_segment(entry_prefix)
