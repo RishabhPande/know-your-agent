@@ -1251,5 +1251,47 @@ def main():
             "a non-star middle): REJECTED (forbidden)"
         )
 
+    # Bang negation: a leading ! inside a class negates the
+    # set exactly like a leading ^, so this machine, holding
+    # cred-fleet-[!0-9]-eu-*, acts on the non-digit region
+    # codes only. It revokes cred-fleet-x-eu-1 and is refused
+    # on cred-fleet-9-eu-1, whose middle is a digit.
+    bang_clients = {
+        "bang-machine": {
+            "token": "bang-machine-token",
+            "scopes": ["read", "write"],
+            "credential_ids": ["cred-fleet-[!0-9]-eu-*"],
+        },
+        "bang-admin": {
+            "token": "bang-admin-token",
+            "scopes": ["read", "write"],
+        },
+    }
+    bang_backend = InProcessTransport(auth_clients=bang_clients)
+    bang_store = RemoteRevocationList(
+        transport=bang_backend, auth_token="bang-machine-token"
+    )
+    bang_store.revoke("cred-fleet-x-eu-1", reason="reported stolen")
+    print(
+        "35. Bang negation (machine token, "
+        "cred-fleet-[!0-9]-eu-*): revocation read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if bang_store.is_revoked("cred-fleet-x-eu-1")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        bang_store.revoke("cred-fleet-9-eu-1", reason="reported stolen")
+        print(
+            "35. Bang negation (machine token revokes "
+            "a digit middle): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "35. Bang negation (machine token revokes "
+            "a digit middle): REJECTED (forbidden)"
+        )
+
 if __name__ == "__main__":
     main()

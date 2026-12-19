@@ -76,6 +76,8 @@ EXPECTED_LINES = [
     "33. Character classes (machine token revokes a letter middle): REJECTED (forbidden)",
     "34. Escaped literals (machine token, cred-\\*-*): revocation read back: REJECTED (revoked)",
     "34. Escaped literals (machine token revokes a non-star middle): REJECTED (forbidden)",
+    "35. Bang negation (machine token, cred-fleet-[!0-9]-eu-*): revocation read back: REJECTED (revoked)",
+    "35. Bang negation (machine token revokes a digit middle): REJECTED (forbidden)",
 ]
 
 

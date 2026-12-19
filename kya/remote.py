@@ -182,7 +182,7 @@ Character classes widen the fixed ends once more. A
 ``[...]`` in the text on either side of the ``*`` stands for
 exactly one character from a named set: the brackets hold
 single characters and ``lo-hi`` ranges, and a leading ``^``
-negates the set, so ``cred-fleet-[0-9]-eu-*`` matches
+or ``!`` negates the set, so ``cred-fleet-[0-9]-eu-*`` matches
 ``cred-fleet-9-eu-1`` and refuses ``cred-fleet-x-eu-1``, a
 family the ``?`` form could not separate from its letter
 siblings without listing ids, and ``cred-[^0-9]-*`` names
@@ -208,8 +208,8 @@ after the prefix, ``cred-\\?-eu-*`` a literal question mark,
 ``cred-\\[-*`` a literal bracket, and ``cred-\\\\-*`` a
 literal backslash. Inside a class the same rule applies, so
 ``[\\]]`` names a literal closing bracket, ``[a\\-z]`` names
-a literal dash instead of a range, and an escaped caret does
-not negate the set. An escaped star is not the wildcard, and
+a literal dash instead of a range, and an escaped caret or
+bang does not negate the set. An escaped star is not the wildcard, and
 a star inside a class is a class character, so only the one
 unescaped, unbracketed ``*`` splits a pattern. A trailing
 backslash with nothing after it is a configuration error.
@@ -220,6 +220,20 @@ mark also admits characters that are not stars. A backslash
 in an entry with no wildcard ``*`` is not an escape at all:
 the entry is an exact id and the backslash is one of its
 literal characters, exactly as ``?`` and ``[`` already were.
+
+Bang negation closes the one-marker limit of the class form.
+A leading ``!`` inside a class negates the set exactly like a
+leading ``^``, so ``cred-fleet-[!0-9]-eu-*`` names the same
+family as ``cred-fleet-[^0-9]-eu-*``: the ids whose middle is
+not a digit. The two spellings are one token internally, so
+matching and registry coverage treat them identically, and a
+holder of either spelling can pass on an entry written in
+the other. A ``!`` anywhere else in a class is an ordinary
+class character, an escaped ``\\!`` at the front is a literal
+bang instead of a negation, and ``[!]`` joins ``[^]`` as an
+empty, malformed class. A ``!`` in an entry with no ``*`` is
+not special at all: the entry is an exact id and the bang is
+one of its literal characters.
 
 Expiring clients close the standing-token limit of the per-client
 map. A client spec may carry ``expires_at``, a datetime or an
@@ -777,18 +791,19 @@ def _parse_class(segment, start):
     the characters the class names, or None when the class is
     malformed. The text between the brackets is a list of single
     characters and ``lo-hi`` ranges, with an optional leading
-    ``^`` negating the set: ``[0-9]`` names the digits, ``[a-cx]``
-    names a, b, c, and x, and ``[^0-9]`` names every character
-    that is not a digit. A ``-`` at either end of the list is a
+    ``^`` or ``!`` negating the set: ``[0-9]`` names the digits, ``[a-cx]``
+    names a, b, c, and x, and ``[^0-9]`` and ``[!0-9]`` both name
+    every character that is not a digit. A ``-`` at either end of the list is a
     literal dash, a range whose end sorts before its start is
     malformed, and a range may span at most ``_MAX_CLASS_CHARS``
     characters, so a class always expands to a finite set a
-    caller can reason about. An empty class (``[]`` or ``[^]``)
+    caller can reason about. An empty class (``[]``, ``[^]``, or ``[!]``)
     and an unterminated ``[`` are malformed. A backslash inside
     the brackets escapes the character after it, so ``[\\]]``
     names a literal ``]``, ``[a\\-z]`` names a, a literal dash,
     and z instead of the a-to-z range, and ``[\\^0]`` names a
-    literal caret and zero instead of negating the set. An
+    literal caret and zero instead of negating the set, and
+    ``[\\!0]`` names a literal bang and zero the same way. An
     escaped character may still serve as a range endpoint, and
     a backslash with no character after it is malformed.
     """
@@ -816,7 +831,7 @@ def _parse_class(segment, start):
         else:
             items.append((body[index], False))
             index += 1
-    negated = bool(items) and items[0] == ("^", False)
+    negated = bool(items) and items[0] in (("^", False), ("!", False))
     if negated:
         items = items[1:]
     if not items:

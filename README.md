@@ -94,6 +94,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 33. Character classes (machine token revokes a letter middle): REJECTED (forbidden)
 34. Escaped literals (machine token, cred-\*-*): revocation read back: REJECTED (revoked)
 34. Escaped literals (machine token revokes a non-star middle): REJECTED (forbidden)
+35. Bang negation (machine token, cred-fleet-[!0-9]-eu-*): revocation read back: REJECTED (revoked)
+35. Bang negation (machine token revokes a digit middle): REJECTED (forbidden)
 ```
 
 Run the tests with:
@@ -831,7 +833,7 @@ Character classes close the any-character limit of the `?`
 form. A `[...]` in the text on either side of a pattern's
 `*` stands for exactly one character from a named set: the
 brackets hold single characters and `lo-hi` ranges, and a
-leading `^` negates the set, so `cred-fleet-[0-9]-eu-*`
+leading `^` or `!` negates the set, so `cred-fleet-[0-9]-eu-*`
 matches `cred-fleet-9-eu-1` and refuses `cred-fleet-x-eu-1`,
 a family the `?` form could not separate from its letter
 siblings without listing ids, and `cred-[^0-9]-*` names the
@@ -883,6 +885,23 @@ characters, exactly as `?` and `[` already were. The demo's
 step 34 gives a machine the pattern `cred-\*-*` and shows it
 revoking a literal-star credential and refused on an
 ordinary one.
+
+Bang negation closes the one-marker limit of the class
+form. A leading `!` inside a class negates the set exactly
+like a leading `^`, so `cred-fleet-[!0-9]-eu-*` names the
+same family as `cred-fleet-[^0-9]-eu-*`: the ids whose
+middle is not a digit. The two spellings are one token
+internally, so matching and registry coverage treat them
+identically, and a holder of either spelling can pass on an
+entry written in the other. A `!` anywhere else in a class
+is an ordinary class character, an escaped `\!` at the
+front is a literal bang instead of a negation, and `[!]`
+joins `[^]` as an empty, malformed class. A `!` in an
+entry with no `*` is not special at all: the entry is an
+exact id and the bang is one of its literal characters.
+The demo's step 35 gives a machine the pattern
+`cred-fleet-[!0-9]-eu-*` and shows it revoking a
+letter-middle credential and refused on a digit one.
 
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The registry
@@ -1120,6 +1139,11 @@ pattern language's own characters are nameable literally
 and only one unescaped, unbracketed `*` splits a pattern,
 with registry coverage kept exact because an escaped
 character is an ordinary literal token; demo step 34.
+Bang negation shipped 2026-12-19: a leading `!` in a class
+negates the set exactly like a leading `^`, so both
+spellings name the same family, with registry coverage
+kept exact because the two spellings are one token;
+demo step 35.
 The next loop has no committed candidate yet.
 Production
 authentication and merchant integration remain outside this

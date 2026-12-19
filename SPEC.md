@@ -46,9 +46,10 @@ identity: scoped, session-limited, and revocable.
   patterns shipped 2026-12-13, single-character
   wildcards in credential patterns shipped 2026-12-15,
   character classes in credential patterns shipped
-  2026-12-17, and escaped literals in credential patterns
-  shipped 2026-12-19 (see below). No candidate is committed
-  for the next loop yet.
+  2026-12-17, escaped literals in credential patterns
+  shipped 2026-12-19, and bang negation in credential
+  pattern classes shipped 2026-12-19 (see below). No
+  candidate is committed for the next loop yet.
 
 ## Shipped since v0.1
 - State endpoint authentication (DONE 2026-11-25: one optional
@@ -694,6 +695,28 @@ identity: scoped, session-limited, and revocable.
     holder of cred-\*-* can pass on cred-\*-eu-* but not
     cred-?-*; demo step 34; 27 new tests in
     tests/test_state_escape_patterns.py, 661 total green.
+    Honest limits: patterns still carry one wildcard *
+    plus ? wildcards and classes, with no repeated
+    wildcard *, and a token still encrypts nothing).
+32. Bang negation in credential pattern classes
+    (DONE 2026-12-19: a leading ! inside a class negates
+    the set exactly like a leading ^, so
+    cred-fleet-[!0-9]-eu-* names the same family as
+    cred-fleet-[^0-9]-eu-*, the ids whose middle is not a
+    digit, in the spelling most glob languages use; the
+    two spellings are one token internally, so matching
+    and registry coverage treat them identically, and a
+    holder of either spelling can pass on an entry
+    written in the other, on client specs, on registry
+    registrations, and on the RemoteCredentialRegistry
+    client; a ! anywhere else in a class is an ordinary
+    class character, an escaped bang at the front is a
+    literal bang instead of a negation, and [!] joins
+    [^] as an empty, malformed class; a ! in an entry
+    with no wildcard * is not special, the entry stays an
+    exact id and the bang is one of its literal
+    characters; demo step 35; 20 new tests in
+    tests/test_state_bang_patterns.py, 681 total green.
     Honest limits: patterns still carry one wildcard *
     plus ? wildcards and classes, with no repeated
     wildcard *, and a token still encrypts nothing).
