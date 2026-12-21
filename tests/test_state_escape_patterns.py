@@ -112,7 +112,6 @@ def test_escape_pattern_shapes_pass_validation(entry):
 
 
 @pytest.mark.parametrize("entry", [
-    "cred-**",
     "cred-*-\\",
     r"cred-[a\]*",
     "?*",
@@ -318,7 +317,7 @@ def test_remote_registry_validates_escape_patterns_locally():
     with pytest.raises(ValueError):
         registry.register("star-machine", "cred-*-\\")
     with pytest.raises(ValueError):
-        registry.unregister("star-machine", "cred-**")
+        registry.unregister("star-machine", "?*")
     assert registry.entries() == []
 
 

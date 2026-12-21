@@ -96,6 +96,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 34. Escaped literals (machine token revokes a non-star middle): REJECTED (forbidden)
 35. Bang negation (machine token, cred-fleet-[!0-9]-eu-*): revocation read back: REJECTED (revoked)
 35. Bang negation (machine token revokes a digit middle): REJECTED (forbidden)
+36. Multiple wildcards (machine token, cred-*-eu-*): revocation read back: REJECTED (revoked)
+36. Multiple wildcards (machine token revokes a no-eu-middle credential): REJECTED (forbidden)
 ```
 
 Run the tests with:
@@ -902,6 +904,30 @@ exact id and the bang is one of its literal characters.
 The demo's step 35 gives a machine the pattern
 `cred-fleet-[!0-9]-eu-*` and shows it revoking a
 letter-middle credential and refused on a digit one.
+
+Multiple wildcards close the one-star limit of the pattern
+forms. A pattern may carry any number of `*` wildcards, each
+standing for any run of characters, including an empty one,
+so `cred-*-eu-*` names the ids that carry `eu` as a whole
+middle part, with anything before and after it, a family no
+single-star pattern could name without also admitting ids
+whose only `eu` sits at an end. Stars side by side match
+exactly what one star matches, and a pattern must still
+carry at least one literal character or one character class,
+so `**` joins the bare `*` as a configuration error.
+Registry coverage stays exact with several stars on either
+side: both patterns are read as small automata over the
+finitely many kinds of character the two patterns can tell
+apart, and a search over pairs of automaton states either
+finds an id the entry accepts and the holder rejects, or
+proves there is none, so a holder of `cred-*-eu-*` can pass
+on `cred-fleet-*-eu-west-*` but not `cred-*-us-*`. The
+search gives up past a generous state cap and refuses the
+grant, so a pathological pair of patterns can lose a grant
+that might have been good, but can never win one that is
+not. The demo's step 36 gives a machine the pattern
+`cred-*-eu-*` and shows it revoking a middle-eu credential
+and refused on one with no eu part.
 
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The registry

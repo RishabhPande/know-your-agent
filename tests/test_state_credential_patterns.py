@@ -66,8 +66,7 @@ def test_prefix_pattern_passes_validation():
 @pytest.mark.parametrize("entry", [
     "*",
     "**",
-    "cred**",
-    "cred-*-*",
+    "*?*",
     "",
 ])
 def test_malformed_patterns_are_rejected_at_configuration(entry):

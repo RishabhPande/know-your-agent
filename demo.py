@@ -1293,5 +1293,48 @@ def main():
             "a digit middle): REJECTED (forbidden)"
         )
 
+    # Multiple wildcards: a pattern may carry several stars,
+    # so this machine, holding cred-*-eu-*, acts on the ids
+    # that carry eu as a whole middle part, with anything
+    # before and after it. It revokes cred-fleet-9-eu-1 and
+    # is refused on cred-fleet-9-us-1, which has no eu part.
+    multi_clients = {
+        "multi-machine": {
+            "token": "multi-machine-token",
+            "scopes": ["read", "write"],
+            "credential_ids": ["cred-*-eu-*"],
+        },
+        "multi-admin": {
+            "token": "multi-admin-token",
+            "scopes": ["read", "write"],
+        },
+    }
+    multi_backend = InProcessTransport(auth_clients=multi_clients)
+    multi_store = RemoteRevocationList(
+        transport=multi_backend,
+        auth_token=multi_clients["multi-machine"]["token"],
+    )
+    multi_store.revoke("cred-fleet-9-eu-1", reason="reported stolen")
+    print(
+        "36. Multiple wildcards (machine token, "
+        "cred-*-eu-*): revocation read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if multi_store.is_revoked("cred-fleet-9-eu-1")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        multi_store.revoke("cred-fleet-9-us-1", reason="reported stolen")
+        print(
+            "36. Multiple wildcards (machine token revokes "
+            "a no-eu-middle credential): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "36. Multiple wildcards (machine token revokes "
+            "a no-eu-middle credential): REJECTED (forbidden)"
+        )
+
 if __name__ == "__main__":
     main()

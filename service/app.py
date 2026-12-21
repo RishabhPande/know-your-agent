@@ -343,10 +343,11 @@ def create_app(
             403 and changes no state, the whole-store list
             endpoints answer with only that client's entries, and
             prune drops only that client's own entries, never
-            another client's. An entry with a single ``*`` is a glob
-            pattern covering every credential id whose ends fit
-            the text before the ``*`` and the text after it, with
-            a ``?`` in either text standing for exactly one
+            another client's. An entry with one or more ``*``
+            characters is a glob pattern covering every credential
+            id the pattern text fits end to end, each ``*``
+            standing for any run of characters, with a ``?`` in
+            the text between them standing for exactly one
             character. A spec may also carry ``expires_at``, a
             datetime or ISO 8601 string after which that client's
             token is answered 401, like an unknown token, on every

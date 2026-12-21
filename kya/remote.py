@@ -346,6 +346,23 @@ registration.
 registry calls, with the same fail-closed behaviour as the remote
 stores.
 
+Multiple wildcards close the one-star limit of the pattern
+forms above. A pattern may now carry any number of ``*``
+wildcards, each standing for any run of characters, including
+an empty one, so ``cred-*-eu-*`` names the ids that carry
+``eu`` as a whole middle part, with anything before and after
+it, a family no single-star pattern could name without also
+admitting ids whose only ``eu`` sits at an end. Matching runs
+the whole pattern against the whole id, and registry coverage
+stays exact: both patterns are read as small automata over
+the finitely many kinds of character the two patterns can
+tell apart, and a search over pairs of automaton states
+either finds an id the entry accepts and the holder rejects,
+or proves there is none. A pattern must still carry at least
+one literal character or one character class, so ``**`` joins
+the bare ``*`` as a configuration error, and stars side by
+side match exactly what one star matches.
+
 Two honest limits remain. First, a token still does not encrypt
 anything, so tokens belong on a TLS-protected or trusted network.
 Second, the registry starts in the backend's memory, like the
@@ -354,13 +371,16 @@ restart forgets every registration, while configuration sets
 survive because they are configuration, unless the backend is
 built with a ``registry_path`` (or a ``FileCredentialRegistry``
 from ``kya/shared.py``), which keeps registrations in a shared
-JSON file that survives the restart. Patterns carry a single
-wildcard ``*`` plus any number of ``?`` single-character
-wildcards and ``[...]`` character classes in their fixed
-ends, with no repeated wildcard ``*``, and a backslash
+JSON file that survives the restart. Patterns carry any
+number of wildcard ``*`` characters plus any number of ``?``
+single-character wildcards and ``[...]`` character classes
+in the text between them, and a backslash
 escapes the character after it into a literal, inside a
 class as well as outside one, so the special characters can
-all be named literally. This
+all be named literally. The coverage search gives up past a
+generous state cap and refuses the grant, so a pathological
+pair of patterns can lose a grant that might have been good,
+but can never win one that is not. This
 also covers only the state contract:
 the demo service's other
 endpoints, including ``/revoke``, stay unauthenticated, because
@@ -429,13 +449,14 @@ def _validate_state_clients(clients, *, argument="state_clients"):
 
     A spec may also carry ``credential_ids``: a non-empty
     collection of non-empty credential id strings naming the only
-    credentials this client may act on. An entry with a single
-    ``*`` is a glob pattern matching every id that starts with
-    the text before the ``*`` and ends with the text after it;
-    the ``*`` may appear only once, at least one literal
-    character must sit beside it, and a bare ``*`` is rejected.
-    When the key is absent the client is unrestricted, matching
-    configurations written before per-credential scoping existed.
+    credentials this client may act on. An entry with one or
+    more ``*`` characters is a glob pattern matching every id
+    the pattern text fits end to end, each ``*`` standing for
+    any run of characters; at least one literal character or
+    character class must appear in it, and a bare ``*`` is
+    rejected. When the key is absent the client is unrestricted,
+    matching configurations written before per-credential
+    scoping existed.
 
     A spec may also carry ``expires_at``: a datetime or an
     ISO 8601 string after which the client's token stops
@@ -501,7 +522,7 @@ def _validate_state_clients(clients, *, argument="state_clients"):
                 not _valid_credential_id_entry(item)
                 for item in credential_id_set
             ):
-                raise ValueError(argument + " credential_ids for %r must be a non-empty collection of non-empty strings, each an exact credential id or a glob pattern with a single *" % client_id)
+                raise ValueError(argument + " credential_ids for %r must be a non-empty collection of non-empty strings, each an exact credential id or a glob pattern" % client_id)
             credential_ids = credential_id_set
         expires_at = spec.get("expires_at")
         if expires_at is not None:
@@ -897,29 +918,56 @@ def _parse_segment(segment):
     return tokens
 
 
+def _parse_pattern(entry):
+    """Tokenize a whole glob pattern entry, or None if bad.
+
+    Returns a flat token list: the single-character tokens of
+    ``_parse_segment`` for the text between the wildcard stars,
+    with a ``("star", None)`` token at each unescaped,
+    unbracketed ``*``. A pattern may carry any number of stars,
+    including none and including stars side by side (``**`` is
+    two stars in a row, which match exactly what one star
+    matches). Returns None when any segment is malformed.
+    """
+    stars = _star_positions(entry)
+    tokens = []
+    start = 0
+    for position in stars:
+        parsed = _parse_segment(entry[start:position])
+        if parsed is None:
+            return None
+        tokens.extend(parsed)
+        tokens.append(("star", None))
+        start = position + 1
+    parsed = _parse_segment(entry[start:])
+    if parsed is None:
+        return None
+    tokens.extend(parsed)
+    return tokens
+
+
 def _valid_credential_id_entry(item):
     """True when one ``credential_ids`` entry is well formed.
 
     An entry is an exact credential id (any non-empty string
-    without a wildcard ``*``) or a glob pattern: a single
-    wildcard ``*`` anywhere in the entry, standing for any run
-    of characters, including an empty one, with ``?`` in the
-    text on either side standing for exactly one character,
-    whatever it is, and ``[...]`` in that text standing for
-    exactly one character from a named set (see
-    ``_parse_class``). A backslash in a pattern escapes the
-    character after it into a literal, so ``\\*`` is a literal
-    star rather than the wildcard, ``\\?`` and ``\\[`` name a
-    literal question mark and bracket, and a star inside a
-    class is a class character rather than the wildcard. A
-    pattern must carry at least one literal character or one
-    character class, so a bare ``*`` and a pattern of wildcards
-    alone, like ``?*``, are both rejected: a pattern can never
-    silently match every credential, or nearly every one. An
-    escaped literal counts toward that rule, so ``\\**`` is a
-    pattern whose fixed end is one literal star. More than one
-    wildcard ``*`` is rejected too, so pattern coverage stays
-    decidable for the registry rules. A ``?``, a ``[``, or a
+    without a wildcard ``*``) or a glob pattern: one or more
+    wildcard ``*`` characters anywhere in the entry, each
+    standing for any run of characters, including an empty
+    one, with ``?`` in the text between them standing for
+    exactly one character, whatever it is, and ``[...]`` in
+    that text standing for exactly one character from a named
+    set (see ``_parse_class``). A backslash in a pattern
+    escapes the character after it into a literal, so ``\\*``
+    is a literal star rather than the wildcard, ``\\?`` and
+    ``\\[`` name a literal question mark and bracket, and a
+    star inside a class is a class character rather than the
+    wildcard. A pattern must carry at least one literal
+    character or one character class, so a bare ``*`` and a
+    pattern of wildcards alone, like ``?*`` or ``**``, are
+    both rejected: a pattern can never silently match every
+    credential, or nearly every one. An escaped literal
+    counts toward that rule, so ``\\**`` is a pattern whose
+    fixed end is one literal star. A ``?``, a ``[``, or a
     backslash in an entry without a wildcard ``*`` is not
     special at all: the entry is an exact id and those
     characters are literal characters of that id.
@@ -936,15 +984,9 @@ def _valid_credential_id_entry(item):
         stars = [index for index, char in enumerate(item) if char == "*"]
     if not stars:
         return True
-    if len(stars) != 1:
+    tokens = _parse_pattern(item)
+    if tokens is None:
         return False
-    prefix, suffix = item[:stars[0]], item[stars[0] + 1:]
-    tokens = []
-    for segment in (prefix, suffix):
-        parsed = _parse_segment(segment)
-        if parsed is None:
-            return False
-        tokens.extend(parsed)
     return any(token[0] in ("lit", "class") for token in tokens)
 
 
@@ -959,84 +1001,80 @@ def _token_matches(token, char):
     return (char in chars) != negated
 
 
-def _segment_matches(segment, text):
-    """True when a pattern segment matches the same-length text.
+def _tokens_match_text(tokens, text):
+    """True when a flat pattern token list matches a whole text.
 
-    The segment is tokenized (see ``_parse_segment``) and each
-    token must match the character facing it: a literal matches
-    only itself, a ``?`` matches any single character, and a
-    ``[...]`` class matches the characters it names. The text
-    must hold exactly one character per token: every token
-    stands for exactly one character, never for none and never
-    for a run. A malformed segment matches nothing.
+    Single-character tokens consume exactly one character each
+    (see ``_token_matches``); a ``("star", None)`` token consumes
+    any run of characters, including an empty one. The match is
+    a small dynamic program over (token index, text index)
+    pairs, so several stars in one pattern match the way glob
+    readers expect: each star takes the shortest run that lets
+    the rest of the pattern fit, and a text fits when any split
+    of it across the stars works.
     """
-    tokens = _parse_segment(segment)
-    if tokens is None:
-        return False
-    return len(tokens) == len(text) and all(
-        _token_matches(token, char)
-        for token, char in zip(tokens, text)
-    )
+    memo = {}
+
+    def fits(token_index, text_index):
+        key = (token_index, text_index)
+        if key in memo:
+            return memo[key]
+        if token_index == len(tokens):
+            result = text_index == len(text)
+        elif tokens[token_index][0] == "star":
+            result = any(
+                fits(token_index + 1, end)
+                for end in range(text_index, len(text) + 1)
+            )
+        elif text_index < len(text) and _token_matches(
+            tokens[token_index], text[text_index]
+        ):
+            result = fits(token_index + 1, text_index + 1)
+        else:
+            result = False
+        memo[key] = result
+        return result
+
+    return fits(0, 0)
 
 
 def _credential_entry_matches(entry, credential_id):
     """True when one ``credential_ids`` entry covers an id.
 
     An exact entry matches only itself. A glob pattern (an
-    entry with one ``*``) matches every id whose first
-    characters fit the text before the ``*`` and whose last
-    characters fit the text after it, with at least those
-    characters present: so ``cred-fleet-*`` is the old prefix
-    pattern, ``*-2026`` matches by suffix, and ``cred-*-eu``
-    matches by both ends at once. A ``?`` in either text
-    matches any single character in its place, so
-    ``cred-fleet-?-eu-*`` matches ``cred-fleet-9-eu-1`` but not
-    ``cred-fleet-99-eu-1``, whose middle is one character too
-    long for the pattern's fixed ends. A ``[...]`` class in
-    either text matches the one character it names at its
+    entry with one or more ``*``) matches every id the pattern
+    text fits end to end, each ``*`` standing for any run of
+    characters, including an empty one: so ``cred-fleet-*`` is
+    the old prefix pattern, ``*-2026`` matches by suffix,
+    ``cred-*-eu`` matches by both ends at once, and
+    ``cred-*-eu-*`` names the ids that carry ``eu`` as a whole
+    middle part, with anything before and after it. A ``?`` in
+    the pattern text matches any single character in its
+    place, so ``cred-fleet-?-eu-*`` matches ``cred-fleet-9-eu-1``
+    but not ``cred-fleet-99-eu-1``, whose middle is one
+    character too long for the pattern's fixed parts. A
+    ``[...]`` class matches the one character it names at its
     place, so ``cred-fleet-[0-9]-eu-*`` matches
     ``cred-fleet-9-eu-1`` but not ``cred-fleet-x-eu-1``. The
-    fixed ends are counted in tokens, not source characters,
+    fixed parts are counted in tokens, not source characters,
     because a class is several source characters standing for
     one character of the id, and an escaped character is two
     source characters standing for one literal character of
     the id: ``cred-\\*-*`` matches ``cred-*-1`` but not
     ``cred-x-1``, because its first fixed character is a
-    literal star. The wildcard ``*`` may stand
-    for an empty run, so ``cred-fleet-*`` also matches the
-    id ``cred-fleet-`` itself, exactly as it did when it was
-    prefix-only.
+    literal star. A ``*`` may stand for an empty run, so
+    ``cred-fleet-*`` also matches the id ``cred-fleet-``
+    itself, exactly as it did when it was prefix-only.
     """
     if not isinstance(entry, str) or not isinstance(credential_id, str):
         return False
     stars = _star_positions(entry)
     if not stars:
         return entry == credential_id
-    if len(stars) != 1:
+    tokens = _parse_pattern(entry)
+    if tokens is None:
         return False
-    prefix, suffix = entry[:stars[0]], entry[stars[0] + 1:]
-    prefix_tokens = _parse_segment(prefix)
-    suffix_tokens = _parse_segment(suffix)
-    if prefix_tokens is None or suffix_tokens is None:
-        return False
-    return (
-        len(credential_id) >= len(prefix_tokens) + len(suffix_tokens)
-        and all(
-            _token_matches(token, char)
-            for token, char in zip(
-                prefix_tokens, credential_id[: len(prefix_tokens)]
-            )
-        )
-        and all(
-            _token_matches(token, char)
-            for token, char in zip(
-                suffix_tokens,
-                credential_id[
-                    len(credential_id) - len(suffix_tokens):
-                ],
-            )
-        )
-    )
+    return _tokens_match_text(tokens, credential_id)
 
 
 def _client_allows_credential(spec, credential_id, extra_entries=None):
@@ -1255,8 +1293,7 @@ class CredentialRegistry:
         if not _valid_credential_id_entry(credential_id):
             raise ValueError(
                 "registry entry credential_id must be an exact "
-                "credential id or a glob pattern with a "
-                "single *"
+                "credential id or a glob pattern"
             )
         registered_by = entry.get("registered_by")
         if registered_by is not None and (
@@ -1426,61 +1463,133 @@ class CredentialRegistry:
         return cls.from_dict(data)
 
 
-def _class_covers(holder, entry):
-    """True when one character class's language holds another's.
+_MAX_COVERAGE_STATES = 20000
 
-    Both arguments are ``(negated, chars)`` pairs. Two positive
-    classes compare by set inclusion. A negated holder covers a
-    positive entry exactly when the entry's characters all sit
-    outside the holder's excluded set. A positive holder never
-    covers a negated entry, whose language runs over every
-    character outside a finite set. Two negated classes compare
-    in reverse: the holder's excluded set must sit inside the
-    entry's, because complementing reverses inclusion.
+
+def _pattern_atoms(holder_tokens, entry_tokens):
+    """The character atoms two patterns can tell apart.
+
+    Two characters are interchangeable for both patterns when
+    every single-character token in either one treats them the
+    same, so the characters split into finitely many atoms:
+    each literal character stands alone, the characters a
+    class names are told apart by which class sets hold them,
+    and every character named nowhere shares one atom. The
+    result is one representative character per atom, which is
+    all the coverage search below needs to run on: a string
+    over the representatives stands for every string whose
+    characters sit in the same atoms, and both patterns accept
+    either all or none of those strings.
     """
-    holder_negated, holder_chars = holder
-    entry_negated, entry_chars = entry
-    if not holder_negated and not entry_negated:
-        return entry_chars <= holder_chars
-    if holder_negated and not entry_negated:
-        return not (entry_chars & holder_chars)
-    if not holder_negated and entry_negated:
-        return False
-    return holder_chars <= entry_chars
-
-
-def _token_covers(holder_token, entry_token):
-    """True when one pattern token accepts another's matches.
-
-    A ``?`` accepts every character, so it covers any token.
-    A literal covers only itself, and a positive class naming
-    exactly that one character: in particular a literal does
-    not cover an entry ``?``, whose matches range over every
-    character. A class covers a literal it names (or, when
-    negated, one it does not exclude), never covers a ``?``
-    (no class is universal: an empty class is malformed, so
-    even a negated class excludes at least one character), and
-    covers another class by the set rules in ``_class_covers``.
-    """
-    holder_kind, entry_kind = holder_token[0], entry_token[0]
-    if holder_kind == "any":
-        return True
-    if entry_kind == "any":
-        return False
-    if holder_kind == "lit":
-        if entry_kind == "lit":
-            return holder_token[1] == entry_token[1]
-        negated, chars = entry_token[1], entry_token[2]
-        return (
-            not negated
-            and chars == {holder_token[1]}
+    single_tokens = []
+    named = set()
+    for token in holder_tokens + entry_tokens:
+        if token[0] == "star":
+            continue
+        if token not in single_tokens:
+            single_tokens.append(token)
+        if token[0] == "lit":
+            named.add(token[1])
+        elif token[0] == "class":
+            named.update(token[2])
+    outside = None
+    code = 0
+    while outside is None:
+        if chr(code) not in named:
+            outside = chr(code)
+        code += 1
+    atoms = []
+    seen = set()
+    for char in sorted(named) + [outside]:
+        signature = tuple(
+            _token_matches(token, char) for token in single_tokens
         )
-    if entry_kind == "lit":
-        return _token_matches(holder_token, entry_token[1])
-    return _class_covers(
-        (holder_token[1], holder_token[2]),
-        (entry_token[1], entry_token[2]),
+        if signature not in seen:
+            seen.add(signature)
+            atoms.append(char)
+    return atoms
+
+
+def _pattern_closure(tokens, states):
+    """The NFA states reachable from ``states`` without input.
+
+    A pattern read as an automaton has one state per token
+    position, plus the end state; a star token loops on its
+    own state for every character and also passes for free to
+    the next state, so closure follows those free passes.
+    """
+    closure = set(states)
+    queue = list(states)
+    while queue:
+        state = queue.pop()
+        if (
+            state < len(tokens)
+            and tokens[state][0] == "star"
+            and state + 1 not in closure
+        ):
+            closure.add(state + 1)
+            queue.append(state + 1)
+    return frozenset(closure)
+
+
+def _pattern_move(tokens, states, char):
+    """The closed NFA state set after reading one character."""
+    moved = set()
+    for state in states:
+        if state >= len(tokens):
+            continue
+        token = tokens[state]
+        if token[0] == "star":
+            moved.add(state)
+        elif _token_matches(token, char):
+            moved.add(state + 1)
+    return _pattern_closure(tokens, moved)
+
+
+def _pattern_language_covers(holder_tokens, entry_tokens):
+    """True when a holder pattern's language holds an entry's.
+
+    Both patterns are small automata (see ``_pattern_closure``)
+    and the check searches pairs of closed state sets, one per
+    pattern, over the character atoms from ``_pattern_atoms``:
+    a pair where the entry side can accept and the holder side
+    cannot is a counterexample string, so coverage fails, and
+    when no reachable pair is a counterexample the entry's
+    language sits inside the holder's. The search is exact,
+    not a sample, because the atoms make finitely many
+    character kinds and the state sets are finite. One guard
+    keeps a pathological pair of patterns from running away:
+    past ``_MAX_COVERAGE_STATES`` visited pairs the check
+    gives up and answers False, which is the safe direction
+    for a registry grant, since it only ever refuses a grant
+    that might have been good, never the other way round.
+    """
+    atoms = _pattern_atoms(holder_tokens, entry_tokens)
+    holder_accept = len(holder_tokens)
+    entry_accept = len(entry_tokens)
+    start = (
+        _pattern_closure(entry_tokens, {0}),
+        _pattern_closure(holder_tokens, {0}),
     )
+    visited = {start}
+    queue = [start]
+    while queue:
+        entry_states, holder_states = queue.pop()
+        if entry_accept in entry_states and holder_accept not in holder_states:
+            return False
+        for char in atoms:
+            pair = (
+                _pattern_move(entry_tokens, entry_states, char),
+                _pattern_move(holder_tokens, holder_states, char),
+            )
+            if not pair[0]:
+                continue
+            if pair not in visited:
+                visited.add(pair)
+                if len(visited) > _MAX_COVERAGE_STATES:
+                    return False
+                queue.append(pair)
+    return True
 
 
 def _entry_covers(holder_entry, entry):
@@ -1488,32 +1597,20 @@ def _entry_covers(holder_entry, entry):
 
     An exact entry covers only itself. A glob pattern covers
     every exact id it matches, and also a narrower pattern
-    whose language sits inside its own. With both patterns
-    split as prefix and suffix around their ``*``, coverage
-    is exact under three conditions together. First, the
-    holder's fixed ends must fit inside the entry's shortest
-    matches: the holder's prefix and suffix lengths together
-    may not exceed the entry's, with lengths counted in
-    tokens, since a character class is one token standing
-    for one character. Second, every holder prefix token
-    must cover the entry token facing it, where the holder
-    reaches past the entry's prefix its token faces the
-    entry's arbitrary middle run and must be a ``?`` (no
-    class is universal, so no class can stand there). Third,
-    the same from the other end for the suffixes. Any pattern
-    failing a condition has a match the holder rejects: a
-    too-short one, or one whose character at the failing
-    place the holder's token refuses. So a fleet
-    administrator holding ``cred-fleet-*`` can pass on
-    ``cred-fleet-eu-*``, but not ``cred-*`` or a sibling
-    prefix, a holder of ``cred-*-eu`` can pass on
-    ``cred-ab*-eu`` but not ``cred-fleet-*``, whose matches
-    need not end in ``eu``, a holder of ``cred-?9-*`` can
-    pass on ``cred-a9-*`` but not ``cred-??-*``, whose
-    character at the ``9``'s place need not be a ``9``, and
-    a holder of ``cred-[0-9]-*`` can pass on ``cred-[3-5]-*``
-    and ``cred-7-*`` but not ``cred-[0-9a-z]-*``, whose
-    letters sit outside the holder's digits, and a holder of
+    whose language sits inside its own, decided exactly by
+    the automaton search in ``_pattern_language_covers``.
+    That search is what lets a pattern carry several stars
+    on either side: a holder of ``cred-*-eu-*`` can pass on
+    ``cred-fleet-*-eu-west-*``, whose matches all carry the
+    ``eu`` part in the middle, but not ``cred-*-us-*``, and a
+    holder of ``cred-fleet-*`` can pass on
+    ``cred-fleet-eu-*`` but not ``cred-*`` or a sibling
+    prefix, and a holder of ``cred-?9-*`` can pass on
+    ``cred-a9-*`` but not ``cred-??-*``, whose character at
+    the ``9``'s place need not be a ``9``, and a holder of
+    ``cred-[0-9]-*`` can pass on ``cred-[3-5]-*`` and
+    ``cred-7-*`` but not ``cred-[0-9a-z]-*``, whose letters
+    sit outside the holder's digits, and a holder of
     ``cred-\\*-*`` can pass on ``cred-\\*-eu-*``, because an
     escaped star is an ordinary literal token on both sides.
     """
@@ -1522,42 +1619,14 @@ def _entry_covers(holder_entry, entry):
     holder_stars = _star_positions(holder_entry)
     if not holder_stars:
         return holder_entry == entry
-    if len(holder_stars) != 1:
-        return False
     entry_stars = _star_positions(entry)
     if not entry_stars:
         return _credential_entry_matches(holder_entry, entry)
-    if len(entry_stars) != 1:
+    holder_tokens = _parse_pattern(holder_entry)
+    entry_tokens = _parse_pattern(entry)
+    if holder_tokens is None or entry_tokens is None:
         return False
-    holder_prefix = holder_entry[:holder_stars[0]]
-    holder_suffix = holder_entry[holder_stars[0] + 1:]
-    entry_prefix = entry[:entry_stars[0]]
-    entry_suffix = entry[entry_stars[0] + 1:]
-    holder_prefix = _parse_segment(holder_prefix)
-    holder_suffix = _parse_segment(holder_suffix)
-    entry_prefix = _parse_segment(entry_prefix)
-    entry_suffix = _parse_segment(entry_suffix)
-    if None in (holder_prefix, holder_suffix, entry_prefix, entry_suffix):
-        return False
-    if len(holder_prefix) + len(holder_suffix) > len(
-        entry_prefix
-    ) + len(entry_suffix):
-        return False
-    for index, token in enumerate(holder_prefix):
-        if index < len(entry_prefix):
-            if not _token_covers(token, entry_prefix[index]):
-                return False
-        elif token[0] != "any":
-            return False
-    for offset, token in enumerate(reversed(holder_suffix)):
-        if offset < len(entry_suffix):
-            if not _token_covers(
-                token, entry_suffix[len(entry_suffix) - 1 - offset]
-            ):
-                return False
-        elif token[0] != "any":
-            return False
-    return True
+    return _pattern_language_covers(holder_tokens, entry_tokens)
 
 
 def _spec_covers_entry(spec, entry, extra_entries=None):
@@ -1601,7 +1670,7 @@ def _administer_registry(registry, clients, *, actor_id, actor_spec, actor_extra
     if not _valid_credential_id_entry(credential_id):
         raise ValueError(
             "credential_id must be an exact credential id or a "
-            "glob pattern with a single *"
+            "glob pattern"
         )
     if actor_id is None or actor_id == client:
         return 403, "a state client cannot administer its own credential set"
@@ -2162,7 +2231,7 @@ class RemoteCredentialRegistry(_RemoteBase):
         if not _valid_credential_id_entry(credential_id):
             raise ValueError(
                 "credential_id must be an exact credential id or a "
-                "glob pattern with a single *"
+                "glob pattern"
             )
         parsed = self._request(
             "POST",

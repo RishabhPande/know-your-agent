@@ -86,12 +86,10 @@ def test_glob_pattern_shapes_pass_validation(entry):
 @pytest.mark.parametrize("entry", [
     "*",
     "**",
-    "cred**",
-    "cred-*-*",
-    "a*b*c",
+    "*?*",
     "",
 ])
-def test_repeated_or_bare_wildcards_are_still_rejected(entry):
+def test_bare_wildcards_are_still_rejected(entry):
     clients = {
         "a": {
             "token": "t",
@@ -261,7 +259,7 @@ def test_remote_registry_validates_globs_locally():
         transport=backend, auth_token="admin-token"
     )
     with pytest.raises(ValueError):
-        registry.register("eu-machine", "cred-*-*")
+        registry.register("eu-machine", "*?*")
     with pytest.raises(ValueError):
         registry.unregister("eu-machine", "**")
     assert registry.entries() == []

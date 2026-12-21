@@ -48,7 +48,9 @@ identity: scoped, session-limited, and revocable.
   character classes in credential patterns shipped
   2026-12-17, escaped literals in credential patterns
   shipped 2026-12-19, and bang negation in credential
-  pattern classes shipped 2026-12-19 (see below). No
+  pattern classes shipped 2026-12-19, and multiple
+  wildcards in credential patterns shipped 2026-12-21
+  (see below). No
   candidate is committed for the next loop yet.
 
 ## Shipped since v0.1
@@ -717,9 +719,48 @@ identity: scoped, session-limited, and revocable.
     exact id and the bang is one of its literal
     characters; demo step 35; 20 new tests in
     tests/test_state_bang_patterns.py, 681 total green.
-    Honest limits: patterns still carry one wildcard *
-    plus ? wildcards and classes, with no repeated
-    wildcard *, and a token still encrypts nothing).
+    Honest limits at the time: patterns still carry one
+    wildcard * plus ? wildcards and classes, with no
+    repeated wildcard *; the repeated-star limit is
+    closed by item 33 below. A token still encrypts
+    nothing).
+33. Multiple wildcards in credential patterns
+    (DONE 2026-12-21: a pattern may carry any number of
+    wildcard * characters, each standing for any run of
+    characters, including an empty one, so cred-*-eu-*
+    names the ids that carry eu as a whole middle part,
+    with anything before and after it, a family no
+    single-star pattern could name without also admitting
+    ids whose only eu sits at an end; stars side by side
+    match exactly what one star matches, so cred-fleet-**
+    keeps its old meaning as cred-fleet-*; a pattern must
+    still carry at least one literal character or one
+    character class, so ** joins the bare * and ?* as
+    configuration errors, on client specs, on registry
+    registrations, and on the RemoteCredentialRegistry
+    client; matching runs the whole pattern against the
+    whole id as a token dynamic program; registry
+    coverage stays exact with several stars on either
+    side, because both patterns are read as small
+    automata over the finitely many kinds of character
+    the two patterns can tell apart (each literal stands
+    alone, class membership splits the rest, and every
+    unnamed character shares one kind), and a search
+    over pairs of automaton states either finds an id
+    the entry accepts and the holder rejects or proves
+    there is none, so a holder of cred-*-eu-* can pass
+    on cred-fleet-*-eu-west-* and cred-*-eu-*-x but not
+    cred-*-us-*, cred-*-eu, or cred-**-eu; the search
+    gives up past 20000 visited state pairs and refuses
+    the grant, the safe direction for a registry grant;
+    demo step 36; 31 new tests in
+    tests/test_state_multi_star_patterns.py, plus five
+    legacy malformed-entry cases retired across the
+    pattern test files where the entries are now valid
+    patterns, 707 total green. Honest limits: a token
+    still encrypts nothing, and the coverage state cap
+    can in principle refuse a grant that might have
+    been good, never the other way round).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)

@@ -109,7 +109,7 @@ def test_registry_register_validates_arguments():
     with pytest.raises(ValueError):
         registry.register("machine", "*")
     with pytest.raises(ValueError):
-        registry.register("machine", "cred-*-*")
+        registry.register("machine", "*?*")
     with pytest.raises(ValueError):
         registry.register("machine", "cred-m-2", registered_at="not-a-time")
     assert len(registry) == 0
@@ -294,7 +294,7 @@ def test_service_registry_unknown_client_and_bad_entry_are_422():
     client = _client()
     assert _register(client, ADMIN, target="ghost").status_code == 422
     assert _register(client, ADMIN, entry="*").status_code == 422
-    assert _register(client, ADMIN, entry="cred-*-*").status_code == 422
+    assert _register(client, ADMIN, entry="*?*").status_code == 422
 
 
 def test_service_registry_unknown_token_is_401():

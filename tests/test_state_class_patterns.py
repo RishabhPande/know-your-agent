@@ -111,7 +111,6 @@ def test_class_pattern_shapes_pass_validation(entry):
     "cred-[9-0]-*",
     "cred-[a-\U00010fff]-*",
     "*[",
-    "cred-[0-9]-**",
 ])
 def test_malformed_class_patterns_are_rejected(entry):
     clients = {
