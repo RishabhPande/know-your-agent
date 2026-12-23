@@ -98,6 +98,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 35. Bang negation (machine token revokes a digit middle): REJECTED (forbidden)
 36. Multiple wildcards (machine token, cred-*-eu-*): revocation read back: REJECTED (revoked)
 36. Multiple wildcards (machine token revokes a no-eu-middle credential): REJECTED (forbidden)
+37. Brace alternatives (machine token, cred-{eu,us}-*): revocation read back: REJECTED (revoked)
+37. Brace alternatives (machine token revokes a neither-region credential): REJECTED (forbidden)
 ```
 
 Run the tests with:
@@ -928,6 +930,36 @@ that might have been good, but can never win one that is
 not. The demo's step 36 gives a machine the pattern
 `cred-*-eu-*` and shows it revoking a middle-eu credential
 and refused on one with no eu part.
+
+Brace alternatives close the one-family-per-entry limit of
+the pattern forms. Naming two sibling families, the eu
+fleet and the us fleet, used to take two entries everywhere
+an entry is named: two lines in a client spec, two registry
+registrations, two grants to pass on. A pattern may now
+carry `{...}` groups, each naming comma separated
+alternatives for its place in the pattern, so
+`cred-{eu,us}-*` is one entry naming both families, and
+`cred-{eu,us}-{a,b}-*` names the four combinations of its
+two groups. An alternative may be empty and may carry
+stars, classes, question marks, and escapes; groups may not
+nest. A group with no comma, an empty group, a nested or
+unterminated group, and a closing brace outside a group are
+configuration errors, and a pattern may expand to at most
+32 alternatives. Escaped braces and commas are literals,
+braces and commas inside a class are class characters, and
+a comma outside a group is a literal comma. The
+literal-or-class rule is read per alternative, so no
+alternative may be wildcards alone. Matching tries every
+expansion, and registry coverage stays exact: each side
+reads as the union of its expansions, and an entry is
+covered when every one of its alternatives sits inside a
+holder entry's union, so a holder of `cred-{eu,us}-*` can
+pass on `cred-eu-*` and `cred-{eu,us}-west-*` but not
+`cred-{eu,ap}-*`. A `{` in an entry with no `*` is not a
+group: the entry is an exact id and the brace is one of its
+literal characters. The demo's step 37 gives a machine the
+pattern `cred-{eu,us}-*` and shows it revoking a us
+credential and refused on an ap one.
 
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The registry

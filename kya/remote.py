@@ -363,6 +363,30 @@ one literal character or one character class, so ``**`` joins
 the bare ``*`` as a configuration error, and stars side by
 side match exactly what one star matches.
 
+Brace alternatives close the one-family-per-entry limit of
+the pattern forms above. Naming two sibling families, the eu
+fleet and the us fleet, used to take two entries everywhere
+an entry is named: two lines in a client spec, two registry
+registrations, two grants to pass on. A pattern may now carry
+``{...}`` groups, each naming comma separated alternatives
+for its place in the pattern, so ``cred-{eu,us}-*`` is one
+entry naming both families, and ``cred-{eu,us}-{a,b}-*``
+names the four combinations of its two groups. An alternative
+may be empty and may carry stars, classes, question marks,
+and escapes; groups may not nest. A group with no comma, an
+empty group, a nested or unterminated group, and a closing
+brace outside a group are configuration errors, and a pattern
+may expand to at most 32 alternatives. Escaped braces and
+commas are literals, braces and commas inside a class are
+class characters, and a comma outside a group is a literal
+comma. The literal-or-class rule is read per alternative, so
+no alternative may be wildcards alone. Matching tries every
+expansion, and registry coverage stays exact: each side reads
+as the union of its expansions, and an entry is covered when
+every one of its alternatives sits inside that union. A
+``{`` in an entry with no ``*`` is not a group: the entry is
+an exact id and the brace is one of its literal characters.
+
 Two honest limits remain. First, a token still does not encrypt
 anything, so tokens belong on a TLS-protected or trusted network.
 Second, the registry starts in the backend's memory, like the
@@ -372,7 +396,8 @@ survive because they are configuration, unless the backend is
 built with a ``registry_path`` (or a ``FileCredentialRegistry``
 from ``kya/shared.py``), which keeps registrations in a shared
 JSON file that survives the restart. Patterns carry any
-number of wildcard ``*`` characters plus any number of ``?``
+number of wildcard ``*`` characters, brace groups naming
+alternatives for one place in the pattern, plus any number of ``?``
 single-character wildcards and ``[...]`` character classes
 in the text between them, and a backslash
 escapes the character after it into a literal, inside a
@@ -758,6 +783,8 @@ def _client_spec_for_token(clients, authorization):
 
 _MAX_CLASS_CHARS = 256
 
+_MAX_PATTERN_ALTERNATIVES = 32
+
 
 def _star_positions(entry):
     """The indexes of the wildcard ``*`` characters in an entry.
@@ -946,6 +973,122 @@ def _parse_pattern(entry):
     return tokens
 
 
+def _expand_braces(entry):
+    """Expand the brace groups in a pattern, or None if bad.
+
+    Returns a list of pattern strings, one per combination of
+    alternatives: a ``{eu,us}`` group stands for exactly one of
+    its comma separated alternatives, so ``cred-{eu,us}-*``
+    expands to ``cred-eu-*`` and ``cred-us-*``, and two groups
+    in one pattern expand to the cross product of their
+    alternatives. An alternative may be empty, may carry stars,
+    classes, question marks, and escapes, and may not carry a
+    nested group. A backslash escapes the character after it,
+    so ``\\{``, ``\\}``, and ``\\,`` are literals rather than
+    group syntax, and braces and commas inside a ``[...]``
+    class are class characters rather than group syntax. A
+    group with no comma, an empty group, a nested group, an
+    unterminated group, and a ``}`` outside a group are all
+    malformed, as is a pattern whose groups expand past
+    ``_MAX_PATTERN_ALTERNATIVES`` alternatives: the cap keeps
+    one entry from naming an unbounded family by accident.
+    A comma outside a group is an ordinary literal character.
+    """
+    index = 0
+    in_class = False
+    while index < len(entry):
+        char = entry[index]
+        if char == "\\":
+            index += 2
+            continue
+        if in_class:
+            if char == "]":
+                in_class = False
+            index += 1
+            continue
+        if char == "[":
+            in_class = True
+            index += 1
+            continue
+        if char == "}":
+            return None
+        if char != "{":
+            index += 1
+            continue
+        # Find this group's close and split its alternatives,
+        # reading escapes and classes the same way as above.
+        scan = index + 1
+        group_class = False
+        alternatives = []
+        current = []
+        commas = 0
+        closed = False
+        while scan < len(entry):
+            inner = entry[scan]
+            if inner == "\\":
+                if scan + 1 >= len(entry):
+                    return None
+                current.append(entry[scan:scan + 2])
+                scan += 2
+                continue
+            if group_class:
+                if inner == "]":
+                    group_class = False
+                current.append(inner)
+                scan += 1
+                continue
+            if inner == "[":
+                group_class = True
+                current.append(inner)
+                scan += 1
+                continue
+            if inner == "{":
+                return None
+            if inner == ",":
+                commas += 1
+                alternatives.append("".join(current))
+                current = []
+                scan += 1
+                continue
+            if inner == "}":
+                closed = True
+                break
+            current.append(inner)
+            scan += 1
+        if not closed or commas == 0:
+            return None
+        alternatives.append("".join(current))
+        expanded = []
+        for alternative in alternatives:
+            for suffix in _expand_braces(entry[scan + 1:]) or []:
+                expanded.append(entry[:index] + alternative + suffix)
+                if len(expanded) > _MAX_PATTERN_ALTERNATIVES:
+                    return None
+        return expanded
+    return [entry]
+
+
+def _parse_pattern_alternatives(entry):
+    """Tokenize every brace expansion of a pattern, or None.
+
+    Returns one flat token list (see ``_parse_pattern``) per
+    brace alternative, in expansion order. A pattern with no
+    brace group returns a single token list, exactly what
+    ``_parse_pattern`` returns. Returns None when the brace
+    syntax is malformed or any expansion is malformed.
+    """
+    expanded = _expand_braces(entry)
+    if expanded is None:
+        return None
+    alternatives = []
+    for text in expanded:
+        tokens = _parse_pattern(text)
+        if tokens is None:
+            return None
+        alternatives.append(tokens)
+    return alternatives
+
+
 def _valid_credential_id_entry(item):
     """True when one ``credential_ids`` entry is well formed.
 
@@ -967,7 +1110,12 @@ def _valid_credential_id_entry(item):
     both rejected: a pattern can never silently match every
     credential, or nearly every one. An escaped literal
     counts toward that rule, so ``\\**`` is a pattern whose
-    fixed end is one literal star. A ``?``, a ``[``, or a
+    fixed end is one literal star. That rule is read per brace
+    alternative, so ``{cred-,}*`` is rejected too: its second
+    alternative is a bare star. A ``{...}`` group in a pattern
+    names comma separated alternatives (see ``_expand_braces``),
+    so ``cred-{eu,us}-*`` is one entry naming two families.
+    A ``?``, a ``[``, a ``{``, or a
     backslash in an entry without a wildcard ``*`` is not
     special at all: the entry is an exact id and those
     characters are literal characters of that id.
@@ -984,10 +1132,13 @@ def _valid_credential_id_entry(item):
         stars = [index for index, char in enumerate(item) if char == "*"]
     if not stars:
         return True
-    tokens = _parse_pattern(item)
-    if tokens is None:
+    alternatives = _parse_pattern_alternatives(item)
+    if alternatives is None:
         return False
-    return any(token[0] in ("lit", "class") for token in tokens)
+    return all(
+        any(token[0] in ("lit", "class") for token in tokens)
+        for tokens in alternatives
+    )
 
 
 def _token_matches(token, char):
@@ -1065,16 +1216,25 @@ def _credential_entry_matches(entry, credential_id):
     literal star. A ``*`` may stand for an empty run, so
     ``cred-fleet-*`` also matches the id ``cred-fleet-``
     itself, exactly as it did when it was prefix-only.
+    A ``{...}`` group names alternatives, so
+    ``cred-{eu,us}-*`` matches ``cred-eu-1`` and
+    ``cred-us-1`` but not ``cred-ap-1``: the entry matches
+    when any one of its brace expansions matches the whole
+    id, and two groups in one entry combine as a cross
+    product, so ``cred-{eu,us}-{a,b}-*`` names four families.
     """
     if not isinstance(entry, str) or not isinstance(credential_id, str):
         return False
     stars = _star_positions(entry)
     if not stars:
         return entry == credential_id
-    tokens = _parse_pattern(entry)
-    if tokens is None:
+    alternatives = _parse_pattern_alternatives(entry)
+    if alternatives is None:
         return False
-    return _tokens_match_text(tokens, credential_id)
+    return any(
+        _tokens_match_text(tokens, credential_id)
+        for tokens in alternatives
+    )
 
 
 def _client_allows_credential(spec, credential_id, extra_entries=None):
@@ -1546,12 +1706,56 @@ def _pattern_move(tokens, states, char):
     return _pattern_closure(tokens, moved)
 
 
-def _pattern_language_covers(holder_tokens, entry_tokens):
+def _holder_closure(holder_alternatives, states):
+    """Closure for a holder read as several alternative automata.
+
+    Holder states are (alternative index, token position)
+    pairs, so a holder with brace alternatives is the union of
+    its alternatives' automata: a string the holder accepts is
+    a string any one alternative accepts.
+    """
+    closed = set()
+    for alternative, state in states:
+        for reached in _pattern_closure(
+            holder_alternatives[alternative], {state}
+        ):
+            closed.add((alternative, reached))
+    return frozenset(closed)
+
+
+def _holder_move(holder_alternatives, states, char):
+    """The closed holder state set after reading one character."""
+    moved = set()
+    for alternative, state in states:
+        tokens = holder_alternatives[alternative]
+        if state >= len(tokens):
+            continue
+        token = tokens[state]
+        if token[0] == "star":
+            moved.add((alternative, state))
+        elif _token_matches(token, char):
+            moved.add((alternative, state + 1))
+    return _holder_closure(holder_alternatives, moved)
+
+
+def _holder_accepts(holder_alternatives, states):
+    """True when any holder alternative can accept here."""
+    return any(
+        state == len(holder_alternatives[alternative])
+        for alternative, state in states
+    )
+
+
+def _pattern_language_covers(holder_alternatives, entry_tokens):
     """True when a holder pattern's language holds an entry's.
 
-    Both patterns are small automata (see ``_pattern_closure``)
+    The holder side is a list of token lists, one per brace
+    alternative, read as the union of their languages, and the
+    entry side is one token list; a caller with several entry
+    alternatives checks each one against the holder union.
+    Both sides are small automata (see ``_pattern_closure``)
     and the check searches pairs of closed state sets, one per
-    pattern, over the character atoms from ``_pattern_atoms``:
+    side, over the character atoms from ``_pattern_atoms``:
     a pair where the entry side can accept and the holder side
     cannot is a counterexample string, so coverage fails, and
     when no reachable pair is a counterexample the entry's
@@ -1564,23 +1768,32 @@ def _pattern_language_covers(holder_tokens, entry_tokens):
     for a registry grant, since it only ever refuses a grant
     that might have been good, never the other way round.
     """
+    holder_tokens = [
+        token
+        for tokens in holder_alternatives
+        for token in tokens
+    ]
     atoms = _pattern_atoms(holder_tokens, entry_tokens)
-    holder_accept = len(holder_tokens)
     entry_accept = len(entry_tokens)
     start = (
         _pattern_closure(entry_tokens, {0}),
-        _pattern_closure(holder_tokens, {0}),
+        _holder_closure(
+            holder_alternatives,
+            {(index, 0) for index in range(len(holder_alternatives))},
+        ),
     )
     visited = {start}
     queue = [start]
     while queue:
         entry_states, holder_states = queue.pop()
-        if entry_accept in entry_states and holder_accept not in holder_states:
+        if entry_accept in entry_states and not _holder_accepts(
+            holder_alternatives, holder_states
+        ):
             return False
         for char in atoms:
             pair = (
                 _pattern_move(entry_tokens, entry_states, char),
-                _pattern_move(holder_tokens, holder_states, char),
+                _holder_move(holder_alternatives, holder_states, char),
             )
             if not pair[0]:
                 continue
@@ -1613,6 +1826,13 @@ def _entry_covers(holder_entry, entry):
     sit outside the holder's digits, and a holder of
     ``cred-\\*-*`` can pass on ``cred-\\*-eu-*``, because an
     escaped star is an ordinary literal token on both sides.
+    Brace alternatives read as unions on both sides, so a
+    holder of ``cred-{eu,us}-*`` can pass on
+    ``cred-eu-*`` and on ``cred-{eu,us}-west-*`` but not on
+    ``cred-{eu,ap}-*``, whose ap family sits outside the
+    holder's two regions, and a holder of ``cred-*-*`` can
+    pass on ``cred-{eu,us}-*`` because each entry alternative
+    sits inside the holder's single wide pattern.
     """
     if not isinstance(holder_entry, str) or not isinstance(entry, str):
         return False
@@ -1622,11 +1842,14 @@ def _entry_covers(holder_entry, entry):
     entry_stars = _star_positions(entry)
     if not entry_stars:
         return _credential_entry_matches(holder_entry, entry)
-    holder_tokens = _parse_pattern(holder_entry)
-    entry_tokens = _parse_pattern(entry)
-    if holder_tokens is None or entry_tokens is None:
+    holder_alternatives = _parse_pattern_alternatives(holder_entry)
+    entry_alternatives = _parse_pattern_alternatives(entry)
+    if holder_alternatives is None or entry_alternatives is None:
         return False
-    return _pattern_language_covers(holder_tokens, entry_tokens)
+    return all(
+        _pattern_language_covers(holder_alternatives, entry_tokens)
+        for entry_tokens in entry_alternatives
+    )
 
 
 def _spec_covers_entry(spec, entry, extra_entries=None):

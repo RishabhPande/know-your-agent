@@ -80,6 +80,8 @@ EXPECTED_LINES = [
     "35. Bang negation (machine token revokes a digit middle): REJECTED (forbidden)",
     "36. Multiple wildcards (machine token, cred-*-eu-*): revocation read back: REJECTED (revoked)",
     "36. Multiple wildcards (machine token revokes a no-eu-middle credential): REJECTED (forbidden)",
+    "37. Brace alternatives (machine token, cred-{eu,us}-*): revocation read back: REJECTED (revoked)",
+    "37. Brace alternatives (machine token revokes a neither-region credential): REJECTED (forbidden)",
 ]
 
 

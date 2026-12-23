@@ -49,8 +49,9 @@ identity: scoped, session-limited, and revocable.
   2026-12-17, escaped literals in credential patterns
   shipped 2026-12-19, and bang negation in credential
   pattern classes shipped 2026-12-19, and multiple
-  wildcards in credential patterns shipped 2026-12-21
-  (see below). No
+  wildcards in credential patterns shipped 2026-12-21,
+  and brace alternatives in credential patterns shipped
+  2026-12-23 (see below). No
   candidate is committed for the next loop yet.
 
 ## Shipped since v0.1
@@ -761,6 +762,40 @@ identity: scoped, session-limited, and revocable.
     still encrypts nothing, and the coverage state cap
     can in principle refuse a grant that might have
     been good, never the other way round).
+34. Brace alternatives in credential patterns
+    (DONE 2026-12-23: a pattern may carry ``{...}``
+    groups, each naming comma separated alternatives
+    for its place in the pattern, so
+    ``cred-{eu,us}-*`` is one entry naming the eu and
+    us families, and ``cred-{eu,us}-{a,b}-*`` names the
+    four combinations of its two groups; an alternative
+    may be empty and may carry stars, classes, question
+    marks, and escapes; groups may not nest; a group
+    with no comma, an empty group, a nested or
+    unterminated group, and a closing brace outside a
+    group are configuration errors, on client specs, on
+    registry registrations, and on the
+    RemoteCredentialRegistry client, and a pattern may
+    expand to at most 32 alternatives; escaped braces
+    and commas are literals, braces and commas inside a
+    class are class characters, and a comma outside a
+    group is a literal comma; the literal-or-class rule
+    is read per alternative, so ``{cred-,}*`` is a
+    configuration error because its second alternative
+    is a bare star; a ``{`` in an entry with no ``*``
+    stays an exact id; matching tries every expansion,
+    and registry coverage stays exact with brace groups
+    on either side, because each side reads as the union
+    of its expansions and an entry is covered when every
+    one of its alternatives sits inside a holder entry's
+    union, so a holder of ``cred-{eu,us}-*`` can pass on
+    ``cred-eu-*`` and ``cred-{eu,us}-west-*`` but not
+    ``cred-{eu,ap}-*``; demo step 37; 38 new tests in
+    tests/test_state_brace_patterns.py, 745 total green.
+    Honest limits: a token still encrypts nothing, and
+    the coverage state cap can in principle refuse a
+    grant that might have been good, never the other
+    way round).
 
 ## Naming and license (suggested)
 - Repo: `know-your-agent` (public)

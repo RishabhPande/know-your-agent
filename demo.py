@@ -1336,5 +1336,48 @@ def main():
             "a no-eu-middle credential): REJECTED (forbidden)"
         )
 
+    # Brace alternatives: a {...} group names alternatives for
+    # one place in a pattern, so this machine, holding
+    # cred-{eu,us}-*, acts on both sibling families with one
+    # entry. It revokes cred-us-1 and is refused on
+    # cred-ap-1, whose region is in neither alternative.
+    brace_clients = {
+        "brace-machine": {
+            "token": "brace-machine-token",
+            "scopes": ["read", "write"],
+            "credential_ids": ["cred-{eu,us}-*"],
+        },
+        "brace-admin": {
+            "token": "brace-admin-token",
+            "scopes": ["read", "write"],
+        },
+    }
+    brace_backend = InProcessTransport(auth_clients=brace_clients)
+    brace_store = RemoteRevocationList(
+        transport=brace_backend,
+        auth_token=brace_clients["brace-machine"]["token"],
+    )
+    brace_store.revoke("cred-us-1", reason="reported stolen")
+    print(
+        "37. Brace alternatives (machine token, "
+        "cred-{eu,us}-*): revocation read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if brace_store.is_revoked("cred-us-1")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        brace_store.revoke("cred-ap-1", reason="reported stolen")
+        print(
+            "37. Brace alternatives (machine token revokes "
+            "a neither-region credential): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "37. Brace alternatives (machine token revokes "
+            "a neither-region credential): REJECTED (forbidden)"
+        )
+
 if __name__ == "__main__":
     main()
