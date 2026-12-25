@@ -51,7 +51,8 @@ identity: scoped, session-limited, and revocable.
   pattern classes shipped 2026-12-19, and multiple
   wildcards in credential patterns shipped 2026-12-21,
   and brace alternatives in credential patterns shipped
-  2026-12-23 (see below). No
+  2026-12-23, and nested brace alternatives in credential
+  patterns shipped 2026-12-25 (see below). No
   candidate is committed for the next loop yet.
 
 ## Shipped since v0.1
@@ -792,6 +793,49 @@ identity: scoped, session-limited, and revocable.
     ``cred-eu-*`` and ``cred-{eu,us}-west-*`` but not
     ``cred-{eu,ap}-*``; demo step 37; 38 new tests in
     tests/test_state_brace_patterns.py, 745 total green.
+    Honest limits at the time: groups could not nest, so
+    naming sub-families of one alternative meant
+    repeating the shared text around the group; that
+    limit is closed by item 35 below. A token still
+    encrypts nothing, and
+    the coverage state cap can in principle refuse a
+    grant that might have been good, never the other
+    way round).
+35. Nested brace alternatives in credential patterns
+    (DONE 2026-12-25: an alternative in a ``{...}`` group
+    may itself carry a group, so
+    ``cred-{eu-{west,north},us}-*`` is one entry naming
+    the eu-west, eu-north, and us families, the families
+    the flat spelling ``cred-{eu-west,eu-north,us}-*``
+    names with the shared ``eu-`` text repeated, and
+    deeper nesting works level by level; the group scan
+    tracks depth, so only commas at a group's own level
+    split it and only the closing brace that returns the
+    depth to zero closes it; the no-comma and
+    empty-group rules are read at each group's own
+    level, so ``cred-{eu-{west},us}-*`` and
+    ``cred-{{eu,us}}-*`` are configuration errors, and
+    an unterminated group at any depth is malformed, on
+    client specs, on registry registrations, and on the
+    RemoteCredentialRegistry client; the
+    32-alternative cap counts the fully expanded
+    pattern, nested groups included; escapes and
+    classes work inside nested groups exactly as
+    outside them, and an escaped comma inside a nested
+    group is a literal; the literal-or-class rule stays
+    per full expansion, so an entry one of whose
+    expansions is wildcards alone is rejected; matching
+    and registry coverage need no new rule, because a
+    nested pattern expands to the same flat alternative
+    list as its flat spelling, so a holder of
+    ``cred-{eu-{west,north},us}-*`` can pass on
+    ``cred-eu-west-*`` and ``cred-{eu-north,us}-*`` but
+    not ``cred-{eu-south,us}-*``, and the flat holder
+    ``cred-{eu-west,eu-north,us}-*`` covers the nested
+    entry; a ``{`` in an entry with no ``*`` stays an
+    exact id at any depth; demo step 38; 33 new tests in
+    tests/test_state_nested_brace_patterns.py, 778 total
+    green.
     Honest limits: a token still encrypts nothing, and
     the coverage state cap can in principle refuse a
     grant that might have been good, never the other

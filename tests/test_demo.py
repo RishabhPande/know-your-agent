@@ -82,6 +82,8 @@ EXPECTED_LINES = [
     "36. Multiple wildcards (machine token revokes a no-eu-middle credential): REJECTED (forbidden)",
     "37. Brace alternatives (machine token, cred-{eu,us}-*): revocation read back: REJECTED (revoked)",
     "37. Brace alternatives (machine token revokes a neither-region credential): REJECTED (forbidden)",
+    "38. Nested brace alternatives (machine token, cred-{eu-{west,north},us}-*): revocation read back: REJECTED (revoked)",
+    "38. Nested brace alternatives (machine token revokes a neither-sub-region credential): REJECTED (forbidden)",
 ]
 
 

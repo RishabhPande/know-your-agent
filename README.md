@@ -100,6 +100,8 @@ Scope: up to $50 in electronics. Session: 1 hour.
 36. Multiple wildcards (machine token revokes a no-eu-middle credential): REJECTED (forbidden)
 37. Brace alternatives (machine token, cred-{eu,us}-*): revocation read back: REJECTED (revoked)
 37. Brace alternatives (machine token revokes a neither-region credential): REJECTED (forbidden)
+38. Nested brace alternatives (machine token, cred-{eu-{west,north},us}-*): revocation read back: REJECTED (revoked)
+38. Nested brace alternatives (machine token revokes a neither-sub-region credential): REJECTED (forbidden)
 ```
 
 Run the tests with:
@@ -941,9 +943,9 @@ alternatives for its place in the pattern, so
 `cred-{eu,us}-*` is one entry naming both families, and
 `cred-{eu,us}-{a,b}-*` names the four combinations of its
 two groups. An alternative may be empty and may carry
-stars, classes, question marks, and escapes; groups may not
-nest. A group with no comma, an empty group, a nested or
-unterminated group, and a closing brace outside a group are
+stars, classes, question marks, and escapes. A group with
+no comma, an empty group, an unterminated group, and a
+closing brace outside a group are
 configuration errors, and a pattern may expand to at most
 32 alternatives. Escaped braces and commas are literals,
 braces and commas inside a class are class characters, and
@@ -960,6 +962,36 @@ group: the entry is an exact id and the brace is one of its
 literal characters. The demo's step 37 gives a machine the
 pattern `cred-{eu,us}-*` and shows it revoking a us
 credential and refused on an ap one.
+
+Nested brace alternatives close the no-nesting limit of
+the brace form. An alternative may itself carry a group,
+so `cred-{eu-{west,north},us}-*` is one entry naming the
+eu-west, eu-north, and us families: the nested group
+names the sub-families of one alternative, which a flat
+list could only name by repeating the shared `eu-` text,
+and deeper nesting works the same way, level by level.
+The no-comma and empty-group rules are read at each
+group's own level, so `cred-{eu-{west},us}-*` is a
+configuration error (its nested group names one
+alternative only) and so is `cred-{{eu,us}}-*` (its outer
+group names one alternative only, the nested group
+itself), and an unterminated group at any depth is
+malformed. Commas inside a nested group split that
+group, not the one holding it, and the 32-alternative
+cap counts the fully expanded pattern, nested groups
+included. Escapes and classes work inside nested groups
+exactly as outside them. Matching and registry coverage
+need no new rule: a nested pattern expands to the same
+flat list of alternatives a flat pattern with the shared
+text repeated would have produced, so a holder of
+`cred-{eu-{west,north},us}-*` can pass on
+`cred-eu-west-*` and `cred-{eu-north,us}-*` but not
+`cred-{eu-south,us}-*`, and the flat holder
+`cred-{eu-west,eu-north,us}-*` covers the nested entry,
+because coverage reads the expansions, not the text. The
+demo's step 38 gives a machine the pattern
+`cred-{eu-{west,north},us}-*` and shows it revoking an
+eu-west credential and refused on an eu-south one.
 
 Three honest limits remain. A token encrypts nothing, so tokens
 belong on a TLS-protected or trusted network. The registry

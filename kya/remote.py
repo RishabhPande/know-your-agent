@@ -373,8 +373,8 @@ for its place in the pattern, so ``cred-{eu,us}-*`` is one
 entry naming both families, and ``cred-{eu,us}-{a,b}-*``
 names the four combinations of its two groups. An alternative
 may be empty and may carry stars, classes, question marks,
-and escapes; groups may not nest. A group with no comma, an
-empty group, a nested or unterminated group, and a closing
+and escapes. A group with no comma, an
+empty group, an unterminated group, and a closing
 brace outside a group are configuration errors, and a pattern
 may expand to at most 32 alternatives. Escaped braces and
 commas are literals, braces and commas inside a class are
@@ -386,6 +386,30 @@ as the union of its expansions, and an entry is covered when
 every one of its alternatives sits inside that union. A
 ``{`` in an entry with no ``*`` is not a group: the entry is
 an exact id and the brace is one of its literal characters.
+
+Nested brace alternatives close the no-nesting limit of the
+brace form above. An alternative may itself carry a group,
+so ``cred-{eu-{west,north},us}-*`` is one entry naming the
+eu-west, eu-north, and us families: the nested group names
+the sub-families of one alternative, which a flat list
+could only name by repeating the shared ``eu-`` text, and
+deeper nesting works the same way, level by level. The
+no-comma and empty-group rules are read at each group's own
+level, so ``cred-{eu-{west},us}-*`` is a configuration
+error (its nested group names one alternative only) and so
+is ``cred-{{eu,us}}-*`` (its outer group names one
+alternative only, the nested group itself), and an
+unterminated group at any depth is malformed. Commas inside
+a nested group split that group, not the one holding it,
+and the 32-alternative cap counts the fully expanded
+pattern, nested groups included. Escapes and classes work
+inside nested groups exactly as outside them. Matching and
+registry coverage need no new rule: a nested pattern
+expands to the same flat list of alternatives a flat
+pattern with the shared text repeated would have produced,
+so coverage stays exact for free. A ``{`` in an entry with
+no ``*`` is still not a group at any depth: the entry is an
+exact id and the braces are literal characters.
 
 Two honest limits remain. First, a token still does not encrypt
 anything, so tokens belong on a TLS-protected or trusted network.
@@ -982,17 +1006,25 @@ def _expand_braces(entry):
     expands to ``cred-eu-*`` and ``cred-us-*``, and two groups
     in one pattern expand to the cross product of their
     alternatives. An alternative may be empty, may carry stars,
-    classes, question marks, and escapes, and may not carry a
-    nested group. A backslash escapes the character after it,
-    so ``\\{``, ``\\}``, and ``\\,`` are literals rather than
-    group syntax, and braces and commas inside a ``[...]``
-    class are class characters rather than group syntax. A
-    group with no comma, an empty group, a nested group, an
-    unterminated group, and a ``}`` outside a group are all
-    malformed, as is a pattern whose groups expand past
-    ``_MAX_PATTERN_ALTERNATIVES`` alternatives: the cap keeps
-    one entry from naming an unbounded family by accident.
-    A comma outside a group is an ordinary literal character.
+    classes, question marks, and escapes, and may carry a
+    nested group of its own, so ``cred-{eu-{west,north},us}-*``
+    expands to ``cred-eu-west-*``, ``cred-eu-north-*``, and
+    ``cred-us-*``: a nested group names the sub-families of
+    one alternative, which a flat list could only name by
+    repeating the shared text around it. A backslash escapes
+    the character after it, so ``\\{``, ``\\}``, and ``\\,``
+    are literals rather than group syntax, and braces and
+    commas inside a ``[...]`` class are class characters
+    rather than group syntax. A group with no comma at its
+    own level, an empty group, an unterminated group at any
+    depth, and a ``}`` outside a group are all malformed, as
+    is a pattern whose groups expand past
+    ``_MAX_PATTERN_ALTERNATIVES`` alternatives, nested groups
+    included: the cap keeps one entry from naming an
+    unbounded family by accident. A comma outside a group,
+    or inside a nested group, does not split the group that
+    holds it. A comma outside any group is an ordinary
+    literal character.
     """
     index = 0
     in_class = False
@@ -1017,7 +1049,13 @@ def _expand_braces(entry):
             continue
         # Find this group's close and split its alternatives,
         # reading escapes and classes the same way as above.
+        # A nested "{" raises the depth instead of failing:
+        # only commas at this group's own depth split it, and
+        # only the "}" that brings the depth back to zero
+        # closes it, so a nested group stays whole inside the
+        # alternative that carries it.
         scan = index + 1
+        depth = 1
         group_class = False
         alternatives = []
         current = []
@@ -1043,27 +1081,42 @@ def _expand_braces(entry):
                 scan += 1
                 continue
             if inner == "{":
-                return None
-            if inner == ",":
+                depth += 1
+                current.append(inner)
+                scan += 1
+                continue
+            if inner == "}":
+                depth -= 1
+                if depth == 0:
+                    closed = True
+                    break
+                current.append(inner)
+                scan += 1
+                continue
+            if inner == "," and depth == 1:
                 commas += 1
                 alternatives.append("".join(current))
                 current = []
                 scan += 1
                 continue
-            if inner == "}":
-                closed = True
-                break
             current.append(inner)
             scan += 1
         if not closed or commas == 0:
             return None
         alternatives.append("".join(current))
+        suffixes = _expand_braces(entry[scan + 1:])
+        if suffixes is None:
+            return None
         expanded = []
         for alternative in alternatives:
-            for suffix in _expand_braces(entry[scan + 1:]) or []:
-                expanded.append(entry[:index] + alternative + suffix)
-                if len(expanded) > _MAX_PATTERN_ALTERNATIVES:
-                    return None
+            pieces = _expand_braces(alternative)
+            if pieces is None:
+                return None
+            for piece in pieces:
+                for suffix in suffixes:
+                    expanded.append(entry[:index] + piece + suffix)
+                    if len(expanded) > _MAX_PATTERN_ALTERNATIVES:
+                        return None
         return expanded
     return [entry]
 
@@ -1222,6 +1275,10 @@ def _credential_entry_matches(entry, credential_id):
     when any one of its brace expansions matches the whole
     id, and two groups in one entry combine as a cross
     product, so ``cred-{eu,us}-{a,b}-*`` names four families.
+    A group inside an alternative expands in place, so
+    ``cred-{eu-{west,north},us}-*`` matches
+    ``cred-eu-west-1``, ``cred-eu-north-1``, and
+    ``cred-us-1``, but not ``cred-eu-south-1``.
     """
     if not isinstance(entry, str) or not isinstance(credential_id, str):
         return False
@@ -1832,7 +1889,12 @@ def _entry_covers(holder_entry, entry):
     ``cred-{eu,ap}-*``, whose ap family sits outside the
     holder's two regions, and a holder of ``cred-*-*`` can
     pass on ``cred-{eu,us}-*`` because each entry alternative
-    sits inside the holder's single wide pattern.
+    sits inside the holder's single wide pattern. Nested
+    groups expand before either side is read, so a holder
+    of ``cred-{eu-{west,north},us}-*`` can pass on
+    ``cred-eu-west-*`` and on ``cred-{eu-north,us}-*`` but
+    not on ``cred-{eu-south,us}-*``, whose eu-south family
+    sits outside the holder's nested alternatives.
     """
     if not isinstance(holder_entry, str) or not isinstance(entry, str):
         return False

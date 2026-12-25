@@ -1379,5 +1379,50 @@ def main():
             "a neither-region credential): REJECTED (forbidden)"
         )
 
+    # Nested brace alternatives: a group inside an
+    # alternative names that alternative's sub-families, so
+    # this machine, holding cred-{eu-{west,north},us}-*,
+    # acts on the eu-west, eu-north, and us families with
+    # one entry. It revokes cred-eu-west-1 and is refused
+    # on cred-eu-south-1, whose sub-region is in neither
+    # nested alternative.
+    nested_clients = {
+        "nested-machine": {
+            "token": "nested-machine-token",
+            "scopes": ["read", "write"],
+            "credential_ids": ["cred-{eu-{west,north},us}-*"],
+        },
+        "nested-admin": {
+            "token": "nested-admin-token",
+            "scopes": ["read", "write"],
+        },
+    }
+    nested_backend = InProcessTransport(auth_clients=nested_clients)
+    nested_store = RemoteRevocationList(
+        transport=nested_backend,
+        auth_token=nested_clients["nested-machine"]["token"],
+    )
+    nested_store.revoke("cred-eu-west-1", reason="reported stolen")
+    print(
+        "38. Nested brace alternatives (machine token, "
+        "cred-{eu-{west,north},us}-*): revocation read back: %s"
+        % (
+            "REJECTED (revoked)"
+            if nested_store.is_revoked("cred-eu-west-1")
+            else "ACCEPTED (ok)"
+        )
+    )
+    try:
+        nested_store.revoke("cred-eu-south-1", reason="reported stolen")
+        print(
+            "38. Nested brace alternatives (machine token revokes "
+            "a neither-sub-region credential): ACCEPTED (ok)"
+        )
+    except RemoteStateError:
+        print(
+            "38. Nested brace alternatives (machine token revokes "
+            "a neither-sub-region credential): REJECTED (forbidden)"
+        )
+
 if __name__ == "__main__":
     main()
