@@ -268,6 +268,12 @@ def verify_credential(public_key, credential, *, now=None, revoked_ids=None):
         return False, REASON_BAD_SIGNATURE
     except Exception:
         return False, REASON_MALFORMED
+    # Signed elsewhere, a payload may lack what issue_credential requires.
+    # Without an id it cannot be revoked; without names nobody is accountable.
+    for field in ("credential_id", "agent_id", "principal"):
+        value = payload.get(field)
+        if not isinstance(value, str) or not value:
+            return False, REASON_MALFORMED
     if revoked_ids is not None:
         # A RevocationList is accepted directly (duck-typed, to avoid a
         # circular import with revocation.py); anything else is treated

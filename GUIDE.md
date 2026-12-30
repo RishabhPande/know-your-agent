@@ -157,7 +157,9 @@ ok, reason = authorize_purchase(public_key, credential, 30.0, "electronics")
 
 `verify_credential` returns `(True, "ok")` or `(False, reason)`, checked in
 this order: `malformed`, `unsupported_algorithm`, `bad_signature`,
-`revoked`, `expired` / `not_yet_valid`, `bad_scope`. It accepts an
+`revoked`, `expired` / `not_yet_valid`, `bad_scope`. A correctly signed
+payload that lacks a non-empty string `credential_id`, `agent_id` or
+`principal` is also `malformed`. It accepts an
 optional `revoked_ids` argument: either a plain set of ids or a
 `RevocationList` (see below). A credential whose id is revoked is
 rejected as `revoked`, even inside its session window, and revocation
