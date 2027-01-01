@@ -694,3 +694,16 @@ def test_evaluate_duplicate_transaction_ids_are_422():
 def test_evaluate_wrong_request_shape_is_422(body):
     response = evaluate_client().post("/evaluate", json=body)
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("amount", [True, "15"])
+@pytest.mark.parametrize("endpoint", ["/checkout", "/checkout-chain"])
+def test_checkout_rejects_amounts_that_are_not_numbers(setup, endpoint, amount):
+    chain = purchase_chain(setup)
+    body = {"amount_usd": amount, "category": "electronics"}
+    if endpoint == "/checkout":
+        body["credential"] = chain[0]
+    else:
+        body["chain"] = chain
+    response = setup["client"].post(endpoint, json=body)
+    assert response.status_code == 422
