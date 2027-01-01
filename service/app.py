@@ -111,7 +111,7 @@ issuer key and then reuse the demo credential for real authorization.
 import secrets
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from kya.remote import (
     _administer_registry,
@@ -155,14 +155,18 @@ class VerifyChainRequest(BaseModel):
 
 class CheckoutRequest(BaseModel):
     credential: dict
-    amount_usd: float
+    # Strict: a JSON true or "30" is not an amount. Without this pydantic
+    # would turn true into 1.0 and authorize a purchase the library rejects.
+    amount_usd: float = Field(strict=True)
     category: str
     presentation_id: str | None = None
 
 
 class CheckoutChainRequest(BaseModel):
     chain: list
-    amount_usd: float
+    # Strict: a JSON true or "30" is not an amount. Without this pydantic
+    # would turn true into 1.0 and authorize a purchase the library rejects.
+    amount_usd: float = Field(strict=True)
     category: str
     presentation_id: str | None = None
 
